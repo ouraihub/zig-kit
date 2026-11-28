@@ -1,0 +1,14 @@
+.{
+    .name = .zig_kit,
+    .version = "0.0.1",
+    .fingerprint = 0xe526fb2a20048aa0,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        .nanoui = .{
+            .lazy = true,
+            .url = "git+https://github.com/justrach/nanoui.git#cfe60007e2ace7dc3f2a114d00a938d1cbdd1d26",
+            .hash = "nanoui-0.14.9-we0KMW4DYgADBHlTy09LSLJPPzx4IvUTqtlyZhWZSsFs",
+        },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src", "scripts", "tests", "examples" },
+}

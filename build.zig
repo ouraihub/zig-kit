@@ -1,0 +1,182 @@
+const std = @import("std");
+
+pub fn build(b: *std.Build) void {
+    const target = b.standardTargetOptions(.{});
+    const optimize = b.standardOptimizeOption(.{});
+    const activity = b.createModule(.{
+        .root_source_file = b.path("src/ai/activity.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const presets = b.addModule("zig_kit_provider_presets", .{
+        .root_source_file = b.path("src/ai/provider_presets.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const reference = b.addModule("zig_kit_model_reference", .{
+        .root_source_file = b.path("src/ai/model_reference.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zig_kit_provider_presets", .module = presets }},
+    });
+    const design_enabled = b.option(bool, "design", "Enable NanoUI design and desktop example");
+    if (design_enabled orelse true) addDesign(b, target, optimize, activity);
+
+    const support = b.addModule("zig_kit_support", .{
+        .root_source_file = b.path("src/support/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const support_tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/support.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zig_kit_support", .module = support }},
+    }) });
+    const test_step = b.step("test", "Test shared platform support and model presets");
+    test_step.dependOn(&b.addRunArtifact(support_tests).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presets })).step);
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = reference })).step);
+
+    const transport_test = b.step("test-transport", "Test Schannel and DNS on local loopback");
+    if (b.option(bool, "transport", "Enable static Schannel and c-ares") orelse false) {
+        addTransport(b, target, optimize, support, presets, activity, transport_test);
+    } else {
+        const unavailable = b.addFail("Run scripts/build-curl.ps1, then add -Dtransport");
+        transport_test.dependOn(&unavailable.step);
+    }
+}
+
+fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, activity: *std.Build.Module) void {
+    const dependency = b.lazyDependency("nanoui", .{
+        .target = target,
+        .optimize = optimize,
+        .webview2 = @as([]const u8, "none"),
+    }) orelse return;
+    const nanoui = dependency.module("nanoui");
+    const design = b.addModule("zig_kit_design", .{
+        .root_source_file = b.path("src/design/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+    });
+    const ai_ui = b.addModule("zig_kit_ai_ui", .{
+        .root_source_file = b.path("src/ai_ui/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_kit_design", .module = design },
+            .{ .name = "zig_kit_activity", .module = activity },
+        },
+    });
+    b.step("test-chat-ui", "Verify offscreen chat panel interactions")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ai_ui })).step);
+    const example = b.addExecutable(.{
+        .name = "zig-kit-desktop-example",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("examples/desktop/main.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{.{ .name = "zig_kit_design", .module = design }},
+        }),
+    });
+    if (target.result.os.tag == .windows) example.subsystem = .windows;
+    b.step("examples", "Build the independent desktop example")
+        .dependOn(&b.addInstallArtifact(example, .{}).step);
+    const run_example = b.addRunArtifact(example);
+    run_example.addPassthruArgs();
+    b.step("run-desktop-example", "Run the independent desktop example")
+        .dependOn(&run_example.step);
+}
+
+fn addTransport(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    support: *std.Build.Module,
+    presets: *std.Build.Module,
+    activity: *std.Build.Module,
+    test_step: *std.Build.Step,
+) void {
+    if (target.result.os.tag != .windows or target.result.cpu.arch != .x86_64 or
+        target.result.abi != .gnu)
+    {
+        test_step.dependOn(&b.addFail("Schannel transport requires x86_64-windows-gnu").step);
+        return;
+    }
+    const curl = b.addTranslateC(.{
+        .root_source_file = b.path(".zig-cache/curl/curl-8.23.0/include/curl/curl.h"),
+        .target = target,
+        .optimize = optimize,
+    });
+    curl.defineCMacro("CURL_STATICLIB", null);
+    curl.defineCMacro("CURL_DISABLE_TYPECHECK", null);
+    const options: std.Build.Module.CreateOptions = .{
+        .root_source_file = b.path("src/ai/http.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "curl", .module = curl.createModule() }},
+    };
+    const http = b.addModule("zig_kit_http", options);
+    configureTransport(b, http, false);
+    const ai = b.addModule("zig_kit_ai", .{
+        .root_source_file = b.path("src/ai/chat_wire.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_kit_http", .module = http },
+            .{ .name = "zig_kit_provider_presets", .module = presets },
+            .{ .name = "zig_kit_activity", .module = activity },
+        },
+    });
+    b.step("test-chat", "Verify chat wire formats and stream boundaries")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = ai })).step);
+    _ = b.addModule("zig_kit_model_discovery", .{
+        .root_source_file = b.path("src/ai/model_discovery.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_kit_http", .module = http },
+            .{ .name = "zig_kit_provider_presets", .module = presets },
+        },
+    });
+    const search = b.addModule("zig_kit_search", .{
+        .root_source_file = b.path("src/ai/search.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zig_kit_http", .module = http }},
+    });
+    b.step("test-search", "Test search request and response contracts")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = search })).step);
+    const probe_transport = b.createModule(options);
+    configureTransport(b, probe_transport, true);
+
+    const probe = b.addExecutable(.{
+        .name = "http-probe",
+        .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/http_probe.zig"),
+            .target = target,
+            .optimize = optimize,
+            .imports = &.{
+                .{ .name = "zig_kit_http", .module = probe_transport },
+                .{ .name = "zig_kit_support", .module = support },
+            },
+        }),
+    });
+    const run = b.addSystemCommand(&.{"python"});
+    run.addFileArg(b.path("tests/http_loopback.py"));
+    run.addArtifactArg(probe);
+    test_step.dependOn(&run.step);
+}
+
+fn configureTransport(b: *std.Build, module: *std.Build.Module, dns_fixture: bool) void {
+    const options = b.addOptions();
+    options.addOption(bool, "dns_fixture", dns_fixture);
+    module.addOptions("http_options", options);
+    module.addObjectFile(b.path(".zig-cache/curl/build-cares-1.34.9/lib/libcurl.a"));
+    module.addObjectFile(b.path(".zig-cache/curl/c-ares-1.34.9-install/lib/libcares.a"));
+    // c-ares also needs ws2_32, advapi32 and iphlpapi; static archives carry no link interface.
+    for ([_][]const u8{ "bcrypt", "advapi32", "crypt32", "secur32", "ws2_32", "iphlpapi" }) |lib|
+        module.linkSystemLibrary(lib, .{});
+}
