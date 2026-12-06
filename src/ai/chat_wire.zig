@@ -25,6 +25,7 @@ pub const Message = struct {
 };
 pub const Options = struct {
     protocol: Protocol,
+    /// Trusted provider base URL. A root-only URL defaults to /v1.
     base_url: []const u8,
     model: []const u8,
     key: ?[]const u8 = null,

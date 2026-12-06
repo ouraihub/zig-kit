@@ -98,10 +98,11 @@ fn endpoint(options: Options) Error!Endpoint {
     else
         "http://127.0.0.1";
     const rest = if (plain) base["http://".len + host.len ..] else base;
+    const default_version = providers.config.needsDefaultVersion(uri);
     const suffix = switch (options.protocol) {
-        .openai_chat => "/chat/completions",
-        .openai_responses => "/responses",
-        .anthropic_messages => "/messages",
+        .openai_chat => if (default_version) "/v1/chat/completions" else "/chat/completions",
+        .openai_responses => if (default_version) "/v1/responses" else "/responses",
+        .anthropic_messages => if (default_version) "/v1/messages" else "/messages",
     };
     if (loopback.len + rest.len + suffix.len > max_url) return error.InvalidEndpoint;
     return .{

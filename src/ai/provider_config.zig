@@ -3,16 +3,22 @@ const std = @import("std");
 const Protocol = @import("provider_presets.zig").Protocol;
 const max_url_bytes = 4096;
 
+/// A root-only base URL defaults to /v1. Any explicit path remains authoritative.
+pub fn needsDefaultVersion(uri: std.Uri) bool {
+    return std.mem.trimEnd(u8, uri.path.percent_encoded, "/").len == 0;
+}
+
+/// Projects the model-list request path shared by preview and transport.
 pub fn modelListParts(base: []const u8, protocol: Protocol) ?struct { []const u8, []const u8 } {
     const uri = parse(base) orelse return null;
+    const trimmed = std.mem.trimEnd(u8, base, "/");
+    if (needsDefaultVersion(uri)) return .{ trimmed, "/v1/models" };
+    if (protocol != .anthropic_messages) return .{ trimmed, "/models" };
     var parts = std.mem.splitScalar(u8, uri.path.percent_encoded, '/');
     const has_version = while (parts.next()) |part| {
         if (std.mem.eql(u8, part, "v1")) break true;
     } else false;
-    return .{
-        std.mem.trimEnd(u8, base, "/"),
-        if (protocol == .anthropic_messages and !has_version) "/v1/models" else "/models",
-    };
+    return .{ trimmed, if (has_version) "/models" else "/v1/models" };
 }
 
 pub fn valid(url: []const u8) bool {
@@ -92,4 +98,23 @@ pub fn validId(bytes: []const u8, max: usize) bool {
         if (it.i == bytes.len) return !isSpace(cp);
     }
     return true;
+}
+
+test "model list defaults bare origins without rewriting explicit route paths" {
+    const cases = [_]struct { []const u8, Protocol, []const u8, []const u8 }{
+        .{ "https://api.easyclaude.com", .openai_responses, "https://api.easyclaude.com", "/v1/models" },
+        .{ "https://example.test///", .openai_chat, "https://example.test", "/v1/models" },
+        .{ "http://localhost:1234/", .openai_responses, "http://localhost:1234", "/v1/models" },
+        .{ "https://example.test/v1/", .openai_responses, "https://example.test/v1", "/models" },
+        .{ "https://example.test/gateway/v2/", .openai_chat, "https://example.test/gateway/v2", "/models" },
+        .{ "https://example.test/gateway", .openai_responses, "https://example.test/gateway", "/models" },
+        .{ "https://example.test/gateway", .anthropic_messages, "https://example.test/gateway", "/v1/models" },
+        .{ "https://example.test/gateway/v1", .anthropic_messages, "https://example.test/gateway/v1", "/models" },
+    };
+    for (cases) |case| {
+        const base, const suffix = modelListParts(case[0], case[1]) orelse return error.InvalidFixture;
+        try std.testing.expectEqualStrings(case[2], base);
+        try std.testing.expectEqualStrings(case[3], suffix);
+    }
+    try std.testing.expect(modelListParts("https://example.test?query=1", .openai_responses) == null);
 }

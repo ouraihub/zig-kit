@@ -1,6 +1,7 @@
 //! Standalone OpenAI-compatible images/generations client. No tool execution or storage.
 const std = @import("std");
 const http = @import("zig_kit_http");
+const provider_config = @import("zig_kit_provider_presets").config;
 const Allocator = std.mem.Allocator;
 const Usage = @import("zig_kit_activity").Usage;
 
@@ -13,7 +14,7 @@ const generation_path = "/images/generations";
 pub const Error = http.Error || error{ InvalidPrompt, InvalidSize, InvalidModel, InvalidEndpoint, InvalidImageUrl, InvalidImage, HttpStatus };
 
 pub const Options = struct {
-    /// Trusted provider base URL (include /v1 if required), without query or fragment.
+    /// Trusted provider base URL, without query or fragment. An empty path defaults to /v1.
     base_url: []const u8,
     model: []const u8,
     key: ?[]const u8 = null,
@@ -106,10 +107,11 @@ fn cappedDeadline(io: std.Io, deadline: std.Io.Clock.Timestamp, ms: i64) std.Io.
 }
 
 fn providerUrl(a: Allocator, base: []const u8) Error![:0]u8 {
-    _ = parseUrl(base, true) orelse return error.InvalidEndpoint;
+    const uri = parseUrl(base, true) orelse return error.InvalidEndpoint;
     const prefix = std.mem.trimEnd(u8, base, "/");
-    if (prefix.len + generation_path.len > max_url) return error.InvalidEndpoint;
-    return std.fmt.allocPrintSentinel(a, "{s}" ++ generation_path, .{prefix}, 0);
+    const version = if (provider_config.needsDefaultVersion(uri)) "/v1" else "";
+    if (prefix.len + version.len + generation_path.len > max_url) return error.InvalidEndpoint;
+    return std.fmt.allocPrintSentinel(a, "{s}{s}" ++ generation_path, .{ prefix, version }, 0);
 }
 
 fn validateImageUrl(raw: []const u8) Error!void {
