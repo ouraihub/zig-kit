@@ -81,8 +81,9 @@ fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         }),
     });
     if (target.result.os.tag == .windows) example.subsystem = .windows;
-    b.step("examples", "Build the independent desktop example")
-        .dependOn(&b.addInstallArtifact(example, .{}).step);
+    const examples = b.step("examples", "Install the independent desktop example and its license notices");
+    examples.dependOn(&b.addInstallArtifact(example, .{}).step);
+    examples.dependOn(&b.addInstallFile(dependency.path("LICENSE"), "licenses/LICENSE-NanoUI").step);
     const run_example = b.addRunArtifact(example);
     run_example.addPassthruArgs();
     b.step("run-desktop-example", "Run the independent desktop example")
