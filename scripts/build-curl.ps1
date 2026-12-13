@@ -41,7 +41,13 @@ function Invoke-Checked($program, $argv) {
     if ($LASTEXITCODE -ne 0) { throw "CURL_BUILD_FAILED: $program ($LASTEXITCODE)" }
 }
 
-$compiler = (Get-Command x86_64-w64-mingw32-clang.exe -ErrorAction Stop).Source
+# Prefer llvm-mingw clang; fall back to mingw-w64 GCC (e.g. Scoop `mingw`).
+$compilerCommand = 'x86_64-w64-mingw32-clang.exe', 'x86_64-w64-mingw32-gcc.exe' |
+    ForEach-Object { Get-Command $_ -ErrorAction SilentlyContinue } | Select-Object -First 1
+if (-not $compilerCommand) {
+    throw 'CURL_BUILD_FAILED: install llvm-mingw (x86_64-w64-mingw32-clang.exe) or mingw-w64 GCC (x86_64-w64-mingw32-gcc.exe) and add it to PATH'
+}
+$compiler = $compilerCommand.Source
 $toolchain = @('-G', 'Ninja', "-DCMAKE_C_COMPILER=$compiler", '-DCMAKE_BUILD_TYPE=Release')
 
 # Official c-ares release, MIT (LICENSE.md). Keep the generated ABI header with its archive.
