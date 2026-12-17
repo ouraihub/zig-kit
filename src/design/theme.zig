@@ -93,6 +93,31 @@ pub const Density = enum {
     }
 };
 
+pub const Reading = struct {
+    size: u8 = 16,
+    line_height: u16 = 175,
+    width: u16 = 780,
+    body_font: enum { theme, sans, serif, kai } = .theme,
+    code_font: enum { theme, consolas, cascadia, jetbrains } = .theme,
+    line_numbers: bool = true,
+    animation: enum { fade, none } = .fade,
+    status_position: enum { bottom, top } = .bottom,
+    numbering: bool = false,
+    status: bool = true,
+    toolbar: bool = false,
+    outline: bool = true,
+    tabs: enum { top, side } = .top,
+};
+
+/// Typed values only: no executable styles or borrowed CSS in saved preferences.
+pub const Styles = struct {
+    accent: ?u24 = null,
+    primary: ?u24 = null,
+    paper: ?u24 = null,
+    ink: ?u24 = null,
+    heading_spacing: i8 = 0,
+};
+
 pub const Appearance = struct {
     preset: Preset = .light,
     follow_system: bool = false,
@@ -101,6 +126,18 @@ pub const Appearance = struct {
     density: Density = .comfortable,
     accent: ?u24 = null,
     locale: locale.Locale = .zh_cn,
+    code_theme: @import("code_themes.zig").Id = .follow,
+    reading: Reading = .{},
+    styles: Styles = .{},
+
+    pub fn valid(a: Appearance) bool {
+        const r = a.reading;
+        return r.size >= 12 and r.size <= 32 and r.line_height >= 120 and
+            r.line_height <= 240 and r.width >= 400 and r.width <= 1200 and
+            a.styles.heading_spacing >= -2 and a.styles.heading_spacing <= 8 and
+            !a.system_light.roles().dark and a.system_dark.roles().dark;
+    }
+
     pub fn activePreset(a: Appearance, system_dark: bool) Preset {
         if (!a.follow_system) return a.preset;
         return if (system_dark) a.system_dark else a.system_light;
@@ -108,12 +145,19 @@ pub const Appearance = struct {
 
     pub fn roles(a: Appearance, system_dark: bool) Roles {
         var result = a.activePreset(system_dark).roles();
-        if (a.accent) |accent| {
-            const fill = accentColor(accent, result.dark);
+        if (a.styles.paper) |paper| result.workspace_bg = .hex(paper);
+        if (a.styles.ink) |ink| result.text_default = .hex(ink);
+        if (a.styles.accent != null or a.accent != null) {
+            const fill = if (a.styles.accent) |custom| ui.Color.hex(custom) else accentColor(a.accent.?, result.dark);
             result.accent = fill;
             result.primary_bg = fill;
             result.primary_hover = fill;
             result.primary_text = onAccent(fill);
+        }
+        if (a.styles.primary) |primary| {
+            result.primary_bg = .hex(primary);
+            result.primary_hover = result.primary_bg.mix(result.text_default, 0.1);
+            result.primary_text = onAccent(result.primary_bg);
         }
         return result;
     }
