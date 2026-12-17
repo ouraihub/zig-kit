@@ -19,6 +19,9 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zig_kit_provider_presets", .module = presets }},
     });
+    const default_curl_cache = if (b.pkg_hash.len == 0) ".zig-cache/curl" else "../zig-kit/.zig-cache/curl";
+    const curl_cache_relative = b.graph.environ_map.get("ZIG_KIT_CURL_CACHE") orelse default_curl_cache;
+    const curl_cache = std.fs.path.resolve(b.allocator, &.{curl_cache_relative}) catch @panic("out of memory");
     const design_enabled = b.option(bool, "design", "Enable NanoUI design and desktop example");
     if (design_enabled orelse true) addDesign(b, target, optimize, activity);
 
@@ -40,9 +43,9 @@ pub fn build(b: *std.Build) void {
 
     const transport_test = b.step("test-transport", "Test Schannel and DNS on local loopback");
     if (b.option(bool, "transport", "Enable static Schannel and c-ares") orelse false) {
-        addTransport(b, target, optimize, support, presets, activity, transport_test);
+        addTransport(b, target, optimize, support, presets, activity, transport_test, curl_cache);
     } else {
-        const unavailable = b.addFail("Run scripts/build-curl.ps1, then add -Dtransport");
+        const unavailable = b.addFail("Run scripts\\build-curl.bat, then add -Dtransport");
         transport_test.dependOn(&unavailable.step);
     }
 }
@@ -51,7 +54,6 @@ fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
     const dependency = b.lazyDependency("nanoui", .{
         .target = target,
         .optimize = optimize,
-        .webview2 = @as([]const u8, "none"),
     }) orelse return;
     const nanoui = dependency.module("nanoui");
     const design = b.addModule("zig_kit_design", .{
@@ -98,6 +100,7 @@ fn addTransport(
     presets: *std.Build.Module,
     activity: *std.Build.Module,
     test_step: *std.Build.Step,
+    curl_cache: []const u8,
 ) void {
     if (target.result.os.tag != .windows or target.result.cpu.arch != .x86_64 or
         target.result.abi != .gnu)
@@ -105,8 +108,9 @@ fn addTransport(
         test_step.dependOn(&b.addFail("Schannel transport requires x86_64-windows-gnu").step);
         return;
     }
+    const curl_header = std.fs.path.resolve(b.allocator, &.{ curl_cache, "curl-8.23.0/include/curl/curl.h" }) catch @panic("out of memory");
     const curl = b.addTranslateC(.{
-        .root_source_file = b.path(".zig-cache/curl/curl-8.23.0/include/curl/curl.h"),
+        .root_source_file = .{ .cwd_relative = curl_header },
         .target = target,
         .optimize = optimize,
     });
@@ -120,7 +124,7 @@ fn addTransport(
         .imports = &.{.{ .name = "curl", .module = curl.createModule() }},
     };
     const http = b.addModule("zig_kit_http", options);
-    configureTransport(b, http, false);
+    configureTransport(b, http, false, curl_cache);
     const ai = b.addModule("zig_kit_ai", .{
         .root_source_file = b.path("src/ai/chat_wire.zig"),
         .target = target,
@@ -151,7 +155,7 @@ fn addTransport(
     b.step("test-search", "Test search request and response contracts")
         .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = search })).step);
     const probe_transport = b.createModule(options);
-    configureTransport(b, probe_transport, true);
+    configureTransport(b, probe_transport, true, curl_cache);
 
     const probe = b.addExecutable(.{
         .name = "http-probe",
@@ -171,12 +175,14 @@ fn addTransport(
     test_step.dependOn(&run.step);
 }
 
-fn configureTransport(b: *std.Build, module: *std.Build.Module, dns_fixture: bool) void {
+fn configureTransport(b: *std.Build, module: *std.Build.Module, dns_fixture: bool, curl_cache: []const u8) void {
     const options = b.addOptions();
     options.addOption(bool, "dns_fixture", dns_fixture);
     module.addOptions("http_options", options);
-    module.addObjectFile(b.path(".zig-cache/curl/build-cares-1.34.9/lib/libcurl.a"));
-    module.addObjectFile(b.path(".zig-cache/curl/c-ares-1.34.9-install/lib/libcares.a"));
+    const libcurl = std.fs.path.resolve(b.allocator, &.{ curl_cache, "build-cares-1.34.9/lib/libcurl.a" }) catch @panic("out of memory");
+    const libcares = std.fs.path.resolve(b.allocator, &.{ curl_cache, "c-ares-1.34.9-install/lib/libcares.a" }) catch @panic("out of memory");
+    module.addObjectFile(.{ .cwd_relative = libcurl });
+    module.addObjectFile(.{ .cwd_relative = libcares });
     // c-ares also needs ws2_32, advapi32 and iphlpapi; static archives carry no link interface.
     for ([_][]const u8{ "bcrypt", "advapi32", "crypt32", "secur32", "ws2_32", "iphlpapi" }) |lib|
         module.linkSystemLibrary(lib, .{});
