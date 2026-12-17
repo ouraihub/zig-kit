@@ -4,6 +4,7 @@ const ui = native.ui;
 
 pub const theme = @import("theme.zig");
 pub const yoru = @import("yoru.zig");
+pub const code_themes = @import("code_themes.zig");
 pub const locale = @import("locale.zig");
 pub const tokens = @import("tokens.zig");
 
