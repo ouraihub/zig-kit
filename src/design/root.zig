@@ -3,6 +3,7 @@ pub const native = @import("nanoui");
 const ui = native.ui;
 
 pub const theme = @import("theme.zig");
+pub const yoru = @import("yoru.zig");
 pub const locale = @import("locale.zig");
 pub const tokens = @import("tokens.zig");
 

@@ -1,5 +1,6 @@
 const ui = @import("nanoui").ui;
 const locale = @import("locale.zig");
+const yoru = @import("yoru.zig");
 pub const Preset = enum {
     light,
     dark,
@@ -9,10 +10,33 @@ pub const Preset = enum {
     minimal_dark,
     warm_light,
     warm_dark,
+    yoru_xuan,
+    yoru_snow,
+    yoru_mist,
+    yoru_lilac,
+    yoru_rouge,
+    yoru_celadon,
+    yoru_letter,
+    yoru_mo,
+    yoru_sea,
+    yoru_rime,
+    yoru_dusk,
+    yoru_pine,
+    yoru_lacquer,
+    yoru_lamplight,
 
     pub fn roles(preset: Preset) Roles {
+        if (yoruId(preset)) |id| return yoru.get(id).roles();
         const palette = switch (preset) {
-            inline else => |tag| @field(palettes, @tagName(tag)),
+            .light => palettes.light,
+            .dark => palettes.dark,
+            .high_contrast_light => palettes.high_contrast_light,
+            .high_contrast_dark => palettes.high_contrast_dark,
+            .minimal_light => palettes.minimal_light,
+            .minimal_dark => palettes.minimal_dark,
+            .warm_light => palettes.warm_light,
+            .warm_dark => palettes.warm_dark,
+            else => unreachable,
         };
         return .{
             .dark = palette.dark,
@@ -36,6 +60,26 @@ pub const Preset = enum {
         };
     }
 };
+
+pub fn yoruId(preset: Preset) ?yoru.Id {
+    return switch (preset) {
+        .yoru_xuan => .xuan,
+        .yoru_snow => .snow,
+        .yoru_mist => .mist,
+        .yoru_lilac => .lilac,
+        .yoru_rouge => .rouge,
+        .yoru_celadon => .celadon,
+        .yoru_letter => .letter,
+        .yoru_mo => .mo,
+        .yoru_sea => .sea,
+        .yoru_rime => .rime,
+        .yoru_dusk => .dusk,
+        .yoru_pine => .pine,
+        .yoru_lacquer => .lacquer,
+        .yoru_lamplight => .lamplight,
+        else => null,
+    };
+}
 
 pub const Density = enum {
     compact,
