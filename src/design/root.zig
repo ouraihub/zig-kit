@@ -7,6 +7,8 @@ pub const yoru = @import("yoru.zig");
 pub const code_themes = @import("code_themes.zig");
 pub const locale = @import("locale.zig");
 pub const tokens = @import("tokens.zig");
+pub const TextSystem = native.ui.TextSystem;
+pub const math_native = @import("math_native.zig");
 
 /// Draws a page heading and its optional secondary text using the active theme.
 pub fn pageHeading(c: *ui.Context, roles: theme.Roles, title: []const u8, detail: []const u8) void {
