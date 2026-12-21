@@ -3,6 +3,11 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const math = b.addModule("zig_kit_math", .{
+        .root_source_file = b.path("src/math/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
     const activity = b.createModule(.{
         .root_source_file = b.path("src/ai/activity.zig"),
         .target = target,
@@ -23,7 +28,7 @@ pub fn build(b: *std.Build) void {
     const curl_cache_relative = b.graph.environ_map.get("ZIG_KIT_CURL_CACHE") orelse default_curl_cache;
     const curl_cache = std.fs.path.resolve(b.allocator, &.{curl_cache_relative}) catch @panic("out of memory");
     const design_enabled = b.option(bool, "design", "Enable NanoUI design and desktop example");
-    if (design_enabled orelse true) addDesign(b, target, optimize, activity);
+    if (design_enabled orelse true) addDesign(b, target, optimize, activity, math);
 
     const support = b.addModule("zig_kit_support", .{
         .root_source_file = b.path("src/support/root.zig"),
@@ -36,7 +41,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zig_kit_support", .module = support }},
     }) });
-    const test_step = b.step("test", "Test shared platform support and model presets");
+    const test_step = b.step("test", "Test shared platform support and model presets and math core");
+    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = math })).step);
     test_step.dependOn(&b.addRunArtifact(support_tests).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presets })).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = reference })).step);
@@ -50,7 +56,7 @@ pub fn build(b: *std.Build) void {
     }
 }
 
-fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, activity: *std.Build.Module) void {
+fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, activity: *std.Build.Module, math: *std.Build.Module) void {
     const dependency = b.lazyDependency("nanoui", .{
         .target = target,
         .optimize = optimize,
@@ -66,7 +72,10 @@ fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .root_source_file = b.path("src/design/root.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+        .imports = &.{
+            .{ .name = "nanoui", .module = nanoui },
+            .{ .name = "zig_kit_math", .module = math },
+        },
     });
     const ai_ui = b.addModule("zig_kit_ai_ui", .{
         .root_source_file = b.path("src/ai_ui/root.zig"),

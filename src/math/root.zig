@@ -1,0 +1,328 @@
+//! Bounded, UI-independent math parsing and layout.
+const std = @import("std");
+
+pub const max_source_bytes = 4096;
+pub const max_depth = 32;
+pub const max_ops = 1024;
+pub const Error = error{ Invalid, UnsupportedCommand, TooLong, TooDeep, TooManyOps, InvalidMetrics };
+pub const Font = enum { upright, italic, bold };
+pub const Style = struct { level: u8 = 0, font: Font = .italic };
+pub const Metrics = struct { width: f32, ascent: f32, descent: f32, em: f32 };
+pub const Measure = *const fn (context: ?*anyopaque, codepoint: u21, style: Style) Metrics;
+pub const Op = union(enum) {
+    glyph: struct { codepoint: u21, style: Style, x: f32, baseline: f32 },
+    stroke: struct { x1: f32, y1: f32, x2: f32, y2: f32, width: f32 },
+};
+pub const Box = struct { width: f32 = 0, up: f32 = 0, down: f32 = 0, first: u16 = 0, last: u16 = 0 };
+pub const Layout = struct {
+    ops: [max_ops]Op = undefined,
+    count: u16 = 0,
+    box: Box = .{},
+    baseline: f32 = 0,
+    height: f32 = 0,
+    pub fn operations(result: *const Layout) []const Op {
+        return result.ops[0..result.count];
+    }
+};
+
+const Parser = struct {
+    source: []const u8,
+    at: usize = 0,
+    layout: Layout = .{},
+    measure: Measure,
+    context: ?*anyopaque,
+
+    fn push(parser: *Parser, op: Op) Error!void {
+        if (parser.layout.count == max_ops) return error.TooManyOps;
+        parser.layout.ops[parser.layout.count] = op;
+        parser.layout.count += 1;
+    }
+
+    fn glyph(parser: *Parser, codepoint: u21, style: Style) Error!Box {
+        const metrics = parser.measure(parser.context, codepoint, style);
+        if (!std.math.isFinite(metrics.width) or !std.math.isFinite(metrics.ascent) or
+            !std.math.isFinite(metrics.descent) or !std.math.isFinite(metrics.em) or
+            metrics.width < 0 or metrics.ascent < 0 or metrics.descent < 0 or metrics.em <= 0)
+            return error.InvalidMetrics;
+        const first = parser.layout.count;
+        if (codepoint != 0) try parser.push(.{ .glyph = .{ .codepoint = codepoint, .style = style, .x = 0, .baseline = 0 } });
+        return .{ .width = metrics.width, .up = metrics.ascent, .down = metrics.descent, .first = first, .last = parser.layout.count };
+    }
+
+    fn shift(parser: *Parser, box: Box, dx: f32, dy: f32) void {
+        for (box.first..box.last) |i| {
+            switch (parser.layout.ops[i]) {
+                .glyph => {
+                    parser.layout.ops[i].glyph.x += dx;
+                    parser.layout.ops[i].glyph.baseline += dy;
+                },
+                .stroke => {
+                    parser.layout.ops[i].stroke.x1 += dx;
+                    parser.layout.ops[i].stroke.x2 += dx;
+                    parser.layout.ops[i].stroke.y1 += dy;
+                    parser.layout.ops[i].stroke.y2 += dy;
+                },
+            }
+        }
+    }
+
+    fn append(parser: *Parser, row: *Box, item: Box, gap: f32) void {
+        parser.shift(item, row.width + gap, 0);
+        if (row.first == row.last) row.first = item.first;
+        row.width += gap + item.width;
+        row.up = @max(row.up, item.up);
+        row.down = @max(row.down, item.down);
+        row.last = item.last;
+    }
+
+    fn em(parser: *Parser, style: Style) Error!f32 {
+        const metrics = parser.measure(parser.context, 0, style);
+        if (!std.math.isFinite(metrics.em) or metrics.em <= 0 or metrics.em > 4096) return error.InvalidMetrics;
+        return metrics.em;
+    }
+
+    fn sequence(parser: *Parser, style: Style, depth: usize, grouped: bool) Error!Box {
+        if (depth > max_depth) return error.TooDeep;
+        var row = Box{ .first = parser.layout.count, .last = parser.layout.count };
+        while (parser.at < parser.source.len) {
+            const ch = parser.source[parser.at];
+            if (ch == '}') {
+                if (!grouped) return error.Invalid;
+                parser.at += 1;
+                return row;
+            }
+            if (ch == '^' or ch == '_') return error.Invalid;
+            const before = parser.at;
+            const item = try parser.atom(style, depth);
+            if (parser.at == before) return error.Invalid;
+            parser.append(&row, item, 0);
+        }
+        if (grouped) return error.Invalid;
+        return row;
+    }
+
+    fn argument(parser: *Parser, style: Style, depth: usize) Error!Box {
+        while (parser.at < parser.source.len and std.ascii.isWhitespace(parser.source[parser.at])) : (parser.at += 1) {}
+        if (parser.at == parser.source.len) return error.Invalid;
+        if (parser.source[parser.at] == '{') {
+            parser.at += 1;
+            return parser.sequence(style, depth + 1, true);
+        }
+        return parser.atom(style, depth + 1);
+    }
+
+    fn commandName(parser: *Parser) Error![]const u8 {
+        parser.at += 1;
+        if (parser.at == parser.source.len) return error.Invalid;
+        const start = parser.at;
+        if (std.ascii.isAlphabetic(parser.source[parser.at])) {
+            while (parser.at < parser.source.len and std.ascii.isAlphabetic(parser.source[parser.at])) : (parser.at += 1) {}
+        } else parser.at += 1;
+        return parser.source[start..parser.at];
+    }
+
+    fn atom(parser: *Parser, style: Style, depth: usize) Error!Box {
+        if (depth > max_depth) return error.TooDeep;
+        const ch = parser.source[parser.at];
+        if (ch == '{') {
+            parser.at += 1;
+            return parser.sequence(style, depth + 1, true);
+        }
+        if (ch == '\\') {
+            const name = try parser.commandName();
+            if (std.mem.eql(u8, name, "frac")) {
+                const numerator = try parser.argument(smaller(style), depth);
+                const denominator = try parser.argument(smaller(style), depth);
+                const em_size = try parser.em(style);
+                const gap = @max(2, em_size / 7);
+                const width = @max(numerator.width, denominator.width) + 2 * gap;
+                const axis = -em_size / 4;
+                const top_y = axis - gap - numerator.down;
+                const bottom_y = axis + gap + denominator.up;
+                parser.shift(numerator, (width - numerator.width) / 2, top_y);
+                parser.shift(denominator, (width - denominator.width) / 2, bottom_y);
+                const first = numerator.first;
+                try parser.push(.{ .stroke = .{ .x1 = 0, .y1 = axis, .x2 = width, .y2 = axis, .width = @max(1, em_size / 18) } });
+                return .{ .width = width, .up = numerator.up - top_y, .down = @max(0, bottom_y + denominator.down), .first = first, .last = parser.layout.count };
+            }
+            if (std.mem.eql(u8, name, "sqrt")) {
+                const body = try parser.argument(style, depth);
+                const em_size = try parser.em(style);
+                const hook = @max(5, em_size / 2);
+                const gap = @max(2, em_size / 9);
+                const top_y = -body.up - gap;
+                const bottom_y = @max(0, body.down - @max(1, em_size / 17));
+                parser.shift(body, hook, 0);
+                const first = body.first;
+                try parser.push(.{ .stroke = .{ .x1 = 0, .y1 = bottom_y - hook / 2, .x2 = hook / 4, .y2 = bottom_y - hook, .width = @max(1, em_size / 17) } });
+                try parser.push(.{ .stroke = .{ .x1 = hook / 4, .y1 = bottom_y - hook, .x2 = hook / 2, .y2 = bottom_y, .width = @max(1, em_size / 17) } });
+                try parser.push(.{ .stroke = .{ .x1 = hook / 2, .y1 = bottom_y, .x2 = hook, .y2 = top_y, .width = @max(1, em_size / 17) } });
+                try parser.push(.{ .stroke = .{ .x1 = hook, .y1 = top_y, .x2 = hook + body.width, .y2 = top_y, .width = @max(1, em_size / 17) } });
+                return .{ .width = hook + body.width + gap, .up = body.up + gap, .down = body.down, .first = first, .last = parser.layout.count };
+            }
+            if (symbol(name)) |cp| return parser.glyph(cp, style);
+            return error.UnsupportedCommand;
+        }
+        const first = parser.at;
+        const len = if (ch < 0x80) @as(usize, 1) else std.unicode.utf8ByteSequenceLength(ch) catch return error.Invalid;
+        if (parser.at + len > parser.source.len or !std.unicode.utf8ValidateSlice(parser.source[parser.at .. parser.at + len])) return error.Invalid;
+        parser.at += len;
+        const cp = std.unicode.utf8Decode(parser.source[first..parser.at]) catch return error.Invalid;
+        if (cp == '^' or cp == '_') return error.Invalid;
+        var base = try parser.glyph(cp, style);
+        var upper: ?Box = null;
+        var lower: ?Box = null;
+        while (parser.at < parser.source.len and (parser.source[parser.at] == '^' or parser.source[parser.at] == '_')) {
+            const marker = parser.source[parser.at];
+            parser.at += 1;
+            if (marker == '^') {
+                if (upper != null) return error.Invalid;
+                upper = try parser.argument(smaller(style), depth);
+            } else {
+                if (lower != null) return error.Invalid;
+                lower = try parser.argument(smaller(style), depth);
+            }
+        }
+        if (upper == null and lower == null) return base;
+        const em_size = try parser.em(style);
+        const gap = @max(1, em_size / 10);
+        const x = base.width + gap;
+        var script_width: f32 = 0;
+        if (upper) |u| {
+            const y = -@max(em_size / 2, base.up - em_size / 4) - u.down;
+            parser.shift(u, x, y);
+            base.up = @max(base.up, u.up - y);
+            script_width = @max(script_width, u.width);
+        }
+        if (lower) |l| {
+            const y = @max(em_size / 6, base.down) + l.up / 2;
+            parser.shift(l, x, y);
+            base.down = @max(base.down, y + l.down);
+            script_width = @max(script_width, l.width);
+        }
+        base.width += gap + script_width;
+        base.last = parser.layout.count;
+        return base;
+    }
+};
+
+fn smaller(style: Style) Style {
+    var result = style;
+    result.level = @min(style.level + 1, 2);
+    return result;
+}
+
+pub fn symbol(name: []const u8) ?u21 {
+    const symbols = .{
+        .{ "alpha", @as(u21, 0x03b1) },     .{ "beta", @as(u21, 0x03b2) },    .{ "gamma", @as(u21, 0x03b3) },
+        .{ "delta", @as(u21, 0x03b4) },     .{ "epsilon", @as(u21, 0x03b5) }, .{ "theta", @as(u21, 0x03b8) },
+        .{ "lambda", @as(u21, 0x03bb) },    .{ "mu", @as(u21, 0x03bc) },      .{ "pi", @as(u21, 0x03c0) },
+        .{ "rho", @as(u21, 0x03c1) },       .{ "sigma", @as(u21, 0x03c3) },   .{ "phi", @as(u21, 0x03c6) },
+        .{ "omega", @as(u21, 0x03c9) },     .{ "Gamma", @as(u21, 0x0393) },   .{ "Delta", @as(u21, 0x0394) },
+        .{ "Theta", @as(u21, 0x0398) },     .{ "Lambda", @as(u21, 0x039b) },  .{ "Pi", @as(u21, 0x03a0) },
+        .{ "Sigma", @as(u21, 0x03a3) },     .{ "Phi", @as(u21, 0x03a6) },     .{ "Omega", @as(u21, 0x03a9) },
+        .{ "times", @as(u21, 0x00d7) },     .{ "cdot", @as(u21, 0x00b7) },    .{ "pm", @as(u21, 0x00b1) },
+        .{ "neq", @as(u21, 0x2260) },       .{ "le", @as(u21, 0x2264) },      .{ "leq", @as(u21, 0x2264) },
+        .{ "ge", @as(u21, 0x2265) },        .{ "geq", @as(u21, 0x2265) },     .{ "approx", @as(u21, 0x2248) },
+        .{ "infty", @as(u21, 0x221e) },     .{ "to", @as(u21, 0x2192) },      .{ "rightarrow", @as(u21, 0x2192) },
+        .{ "leftarrow", @as(u21, 0x2190) }, .{ "sum", @as(u21, 0x2211) },     .{ "int", @as(u21, 0x222b) },
+    };
+    inline for (symbols) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1];
+    return null;
+}
+
+pub fn layout(output: *Layout, source: []const u8, measure: Measure, context: ?*anyopaque) Error!void {
+    output.count = 0;
+    output.box = .{};
+    output.baseline = 0;
+    output.height = 0;
+    layoutInner(output, source, measure, context) catch |err| {
+        output.count = 0;
+        output.box = .{};
+        output.baseline = 0;
+        output.height = 0;
+        return err;
+    };
+}
+
+fn layoutInner(output: *Layout, source: []const u8, measure: Measure, context: ?*anyopaque) Error!void {
+    if (source.len > max_source_bytes) return error.TooLong;
+    var parser: Parser = .{ .source = source, .measure = measure, .context = context };
+    parser.layout.box = try parser.sequence(.{}, 0, false);
+    if (parser.at != source.len) return error.Invalid;
+    var top: f32 = 0;
+    var bottom: f32 = 0;
+    var right: f32 = 0;
+    for (parser.layout.operations()) |op| switch (op) {
+        .glyph => |glyph| {
+            const metrics = measure(context, glyph.codepoint, glyph.style);
+            top = @min(top, glyph.baseline - metrics.ascent);
+            bottom = @max(bottom, glyph.baseline + metrics.descent);
+            right = @max(right, glyph.x + metrics.width);
+        },
+        .stroke => |stroke| {
+            top = @min(top, @min(stroke.y1, stroke.y2) - stroke.width / 2);
+            bottom = @max(bottom, @max(stroke.y1, stroke.y2) + stroke.width / 2);
+            right = @max(right, @max(stroke.x1, stroke.x2) + stroke.width / 2);
+        },
+    };
+    for (0..parser.layout.count) |i| {
+        switch (parser.layout.ops[i]) {
+            .glyph => parser.layout.ops[i].glyph.baseline -= top,
+            .stroke => {
+                parser.layout.ops[i].stroke.y1 -= top;
+                parser.layout.ops[i].stroke.y2 -= top;
+            },
+        }
+    }
+    parser.layout.box.up = -top;
+    parser.layout.box.down = bottom - top;
+    parser.layout.box.width = right;
+    parser.layout.baseline = -top;
+    parser.layout.height = bottom - top;
+    output.* = parser.layout;
+}
+
+test "math layout emits positioned glyph and strokes for common formulas" {
+    const Test = struct {
+        fn measure(_: ?*anyopaque, cp: u21, style: Style) Metrics {
+            const em: f32 = 20 / @as(f32, @floatFromInt(style.level + 1));
+            return .{ .width = if (cp == 0) 0 else em * 0.55, .ascent = em * 0.75, .descent = em * 0.25, .em = em };
+        }
+    };
+    var reference: Layout = .{};
+    try layout(&reference, "E = mc^2", Test.measure, null);
+    try std.testing.expect(reference.box.width > 0);
+    var saw_sup = false;
+    for (reference.operations()) |op| switch (op) {
+        .glyph => |glyph| if (glyph.codepoint == '2') {
+            saw_sup = true;
+        },
+        .stroke => {},
+    };
+    try std.testing.expect(saw_sup);
+    var fraction: Layout = .{};
+    try layout(&fraction, "\\frac{a}{b}", Test.measure, null);
+    var strokes: usize = 0;
+    for (fraction.operations()) |op| if (op == .stroke) {
+        strokes += 1;
+    };
+    try std.testing.expectEqual(@as(usize, 1), strokes);
+    var root: Layout = .{};
+    try layout(&root, "\\sqrt{x^2+\\alpha}", Test.measure, null);
+    var unsupported: Layout = .{};
+    try std.testing.expectError(error.UnsupportedCommand, layout(&unsupported, "\\unknown", Test.measure, null));
+    try std.testing.expectEqual(@as(u16, 0), unsupported.count);
+    var malformed: Layout = .{};
+    try std.testing.expectError(error.Invalid, layout(&malformed, "x^", Test.measure, null));
+    try std.testing.expectEqual(@as(u16, 0), malformed.count);
+    var too_long: [max_source_bytes + 1]u8 = undefined;
+    @memset(&too_long, 'x');
+    try std.testing.expectError(error.TooLong, layout(&malformed, &too_long, Test.measure, null));
+    const InvalidMetrics = struct {
+        fn measure(_: ?*anyopaque, _: u21, _: Style) Metrics {
+            return .{ .width = -1, .ascent = 1, .descent = 1, .em = 1 };
+        }
+    };
+    try std.testing.expectError(error.InvalidMetrics, layout(&malformed, "x", InvalidMetrics.measure, null));
+}
