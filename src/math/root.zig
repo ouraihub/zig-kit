@@ -479,16 +479,6 @@ fn smaller(style: Style) Style {
 
 pub fn symbol(name: []const u8) ?u21 {
     return symbols.get(name);
-        .{ "alpha", @as(u21, 0x03b1) },      .{ "beta", @as(u21, 0x03b2) },      .{ "gamma", @as(u21, 0x03b3) },
-        .{ "delta", @as(u21, 0x03b4) },      .{ "epsilon", @as(u21, 0x03b5) },   .{ "theta", @as(u21, 0x03b8) },
-        .{ "lambda", @as(u21, 0x03bb) },     .{ "mu", @as(u21, 0x03bc) },        .{ "pi", @as(u21, 0x03c0) },
-        .{ "rho", @as(u21, 0x03c1) },        .{ "sigma", @as(u21, 0x03c3) },     .{ "phi", @as(u21, 0x03c6) },
-        .{ "omega", @as(u21, 0x03c9) },      .{ "Gamma", @as(u21, 0x0393) },     .{ "Delta", @as(u21, 0x0394) },
-        .{ "Theta", @as(u21, 0x0398) },      .{ "Lambda", @as(u21, 0x039b) },    .{ "Pi", @as(u21, 0x03a0) },
-        .{ "Sigma", @as(u21, 0x03a3) },      .{ "Phi", @as(u21, 0x03a6) },       .{ "Omega", @as(u21, 0x03a9) },
-        .{ "neq", @as(u21, 0x2260) },        .{ "le", @as(u21, 0x2264) },        .{ "leq", @as(u21, 0x2264) },
-        .{ "ge", @as(u21, 0x2265) },         .{ "geq", @as(u21, 0x2265) },       .{ "approx", @as(u21, 0x2248) },
-        .{ "rightarrow", @as(u21, 0x2192) }, .{ "leftarrow", @as(u21, 0x2190) }, .{ "sum", @as(u21, 0x2211) },
 }
 
 pub fn layout(output: *Layout, source: []const u8, measure: Measure, context: ?*anyopaque) Error!void {
