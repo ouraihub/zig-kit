@@ -56,6 +56,12 @@ fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
         .optimize = optimize,
     }) orelse return;
     const nanoui = dependency.module("nanoui");
+    _ = b.addModule("zig_kit_testing", .{
+        .root_source_file = b.path("src/testing/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "nanoui", .module = nanoui }},
+    });
     const design = b.addModule("zig_kit_design", .{
         .root_source_file = b.path("src/design/root.zig"),
         .target = target,
