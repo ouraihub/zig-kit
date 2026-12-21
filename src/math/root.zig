@@ -298,18 +298,47 @@ const Parser = struct {
         result.width = max_width;
         if (std.mem.eql(u8, env, "cases")) {
             const em_size = try parser.em(style);
-            try parser.push(.{ .stroke = .{ .x1 = 0, .y1 = -result.up, .x2 = 0, .y2 = result.down, .width = @max(1, em_size / 18) } });
-            result.first = @min(result.first, parser.layout.count - 1);
+            const brace = @max(5, em_size * 0.62);
+            const top = -result.up;
+            const bottom = result.down;
+            const middle = (top + bottom) / 2;
+            const stroke_width = @max(1, em_size / 18);
+            const first = parser.layout.count;
+            parser.shift(result, brace, 0);
+            try parser.push(.{ .stroke = .{ .x1 = brace, .y1 = top, .x2 = brace * 0.42, .y2 = top + (middle - top) * 0.20, .width = stroke_width } });
+            try parser.push(.{ .stroke = .{ .x1 = brace * 0.42, .y1 = top + (middle - top) * 0.20, .x2 = brace * 0.42, .y2 = middle - (middle - top) * 0.12, .width = stroke_width } });
+            try parser.push(.{ .stroke = .{ .x1 = brace * 0.42, .y1 = middle - (middle - top) * 0.12, .x2 = 0, .y2 = middle, .width = stroke_width } });
+            try parser.push(.{ .stroke = .{ .x1 = 0, .y1 = middle, .x2 = brace * 0.42, .y2 = middle + (bottom - middle) * 0.12, .width = stroke_width } });
+            try parser.push(.{ .stroke = .{ .x1 = brace * 0.42, .y1 = middle + (bottom - middle) * 0.12, .x2 = brace * 0.42, .y2 = bottom - (bottom - middle) * 0.20, .width = stroke_width } });
+            try parser.push(.{ .stroke = .{ .x1 = brace * 0.42, .y1 = bottom - (bottom - middle) * 0.20, .x2 = brace, .y2 = bottom, .width = stroke_width } });
+            result.width += brace;
+            result.first = @min(result.first, first);
             result.last = parser.layout.count;
         } else if (std.mem.eql(u8, env, "pmatrix") or std.mem.eql(u8, env, "bmatrix") or std.mem.eql(u8, env, "vmatrix") or std.mem.eql(u8, env, "Vmatrix")) {
             const em_size = try parser.em(style);
-            const left: u21 = if (std.mem.eql(u8, env, "pmatrix")) '(' else if (std.mem.eql(u8, env, "bmatrix")) '[' else '|';
-            const right: u21 = if (std.mem.eql(u8, env, "pmatrix")) ')' else if (std.mem.eql(u8, env, "bmatrix")) ']' else '|';
-            try parser.push(.{ .glyph = .{ .codepoint = left, .style = style, .x = -em_size * 0.4, .baseline = 0 } });
-            try parser.push(.{ .glyph = .{ .codepoint = right, .style = style, .x = result.width, .baseline = 0 } });
-            result.first = @min(result.first, parser.layout.count - 2);
+            const pad = @max(4, em_size * 0.45);
+            const content_width = result.width;
+            parser.shift(result, pad, 0);
+            result.width = content_width + 2 * pad;
+            const left_x = 0;
+            const right_x = result.width;
+            const top = -result.up;
+            const bottom = result.down;
+            const stroke_width = @max(1, em_size / 18);
+            const first = parser.layout.count;
+            try parser.push(.{ .stroke = .{ .x1 = left_x, .y1 = top, .x2 = left_x, .y2 = bottom, .width = stroke_width } });
+            try parser.push(.{ .stroke = .{ .x1 = right_x, .y1 = top, .x2 = right_x, .y2 = bottom, .width = stroke_width } });
+            if (std.mem.eql(u8, env, "bmatrix")) {
+                try parser.push(.{ .stroke = .{ .x1 = left_x, .y1 = top, .x2 = left_x + pad * 0.45, .y2 = top, .width = stroke_width } });
+                try parser.push(.{ .stroke = .{ .x1 = left_x, .y1 = bottom, .x2 = left_x + pad * 0.45, .y2 = bottom, .width = stroke_width } });
+                try parser.push(.{ .stroke = .{ .x1 = right_x, .y1 = top, .x2 = right_x - pad * 0.45, .y2 = top, .width = stroke_width } });
+                try parser.push(.{ .stroke = .{ .x1 = right_x, .y1 = bottom, .x2 = right_x - pad * 0.45, .y2 = bottom, .width = stroke_width } });
+            } else if (std.mem.eql(u8, env, "Vmatrix")) {
+                try parser.push(.{ .stroke = .{ .x1 = left_x + stroke_width * 2, .y1 = top, .x2 = left_x + stroke_width * 2, .y2 = bottom, .width = stroke_width } });
+                try parser.push(.{ .stroke = .{ .x1 = right_x - stroke_width * 2, .y1 = top, .x2 = right_x - stroke_width * 2, .y2 = bottom, .width = stroke_width } });
+            }
+            result.first = @min(result.first, first);
             result.last = parser.layout.count;
-            result.width += em_size * 0.8;
         }
         return result;
     }
@@ -569,6 +598,9 @@ test "math layout emits positioned glyph and strokes for common formulas" {
     var gaussian: Layout = .{};
     try layout(&gaussian, "p(x) = \\frac{1}{\\sqrt{2 \\pi \\sigma^2}} \\exp \\left(-\\frac{(x - \\mu)^2}{2\\sigma^2} \\right)", Test.measure, null);
     try std.testing.expect(gaussian.box.width > 0);
+    var kl: Layout = .{};
+    try layout(&kl, "D_{KL}(P \\parallel Q) = \\int P(x) \\log \\frac{P(x)}{Q(x)} dx", Test.measure, null);
+    try std.testing.expect(kl.box.width > 0);
     var unsupported: Layout = .{};
     try std.testing.expectError(error.UnsupportedCommand, layout(&unsupported, "\\unknown", Test.measure, null));
     try std.testing.expectEqual(@as(u16, 0), unsupported.count);
