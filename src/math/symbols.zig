@@ -1,3 +1,8 @@
+//! Common LaTeX math command to Unicode symbol mappings.
+const std = @import("std");
+
+pub fn get(name: []const u8) ?u21 {
+    const symbols = .{
         .{ "alpha", @as(u21, 0x03b1) },          .{ "beta", @as(u21, 0x03b2) },          .{ "gamma", @as(u21, 0x03b3) },
         .{ "delta", @as(u21, 0x03b4) },          .{ "epsilon", @as(u21, 0x03b5) },       .{ "varepsilon", @as(u21, 0x03f5) },
         .{ "zeta", @as(u21, 0x03b6) },           .{ "eta", @as(u21, 0x03b7) },           .{ "theta", @as(u21, 0x03b8) },
@@ -40,3 +45,7 @@
         .{ "nabla", @as(u21, 0x2207) },          .{ "Delta", @as(u21, 0x0394) },         .{ "#", @as(u21, '#') },
         .{ "$", @as(u21, '$') },                 .{ "%", @as(u21, '%') },                .{ "&", @as(u21, '&') },
         .{ "_", @as(u21, '_') },                 .{ "{", @as(u21, '{') },                .{ "}", @as(u21, '}') },
+    };
+    inline for (symbols) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1];
+    return null;
+}
