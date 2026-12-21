@@ -6,9 +6,13 @@ const math = @import("zig_kit_math");
 fn textStyle(style: math.Style) ui.TextStyle {
     return .{
         .size = 20 / @as(f32, @floatFromInt(style.level + 1)),
-        .family = "Cambria Math, STIX Two Math, Georgia",
-        .italic = style.font == .italic,
-        .weight = if (style.font == .bold) .bold else .regular,
+        .family = switch (style.font) {
+            .mono => "Consolas, Cambria Math, Georgia",
+            .calligraphic => "Cambria Math, STIX Two Math, Georgia",
+            else => "Cambria Math, STIX Two Math, Georgia",
+        },
+        .italic = style.font == .italic or style.font == .calligraphic,
+        .weight = if (style.font == .bold or style.font == .blackboard) .bold else .regular,
     };
 }
 
@@ -43,7 +47,13 @@ pub fn draw(layout_result: *const math.Layout, c: *ui.Context, color: ui.Color, 
             const box = ui.div(c).absolute().offset(origin_x + glyph.x, origin_y + glyph.baseline - font.ascent)
                 .size(shaped.width, font.lineHeight());
             defer box.end();
-            ui.text(c, encoded[0..len], .{ .size = style.size, .family = style.family, .italic = style.italic, .weight = style.weight, .color = color });
+            const glyph_color = switch (glyph.style.color) {
+                .default => color,
+                .red => ui.Color.hex(0xdc2626),
+                .blue => ui.Color.hex(0x2563eb),
+                .green => ui.Color.hex(0x16a34a),
+            };
+            ui.text(c, encoded[0..len], .{ .size = style.size, .family = style.family, .italic = style.italic, .weight = style.weight, .color = glyph_color });
         },
         .stroke => |line| canvas.line(
             .{ .x = origin_x + line.x1, .y = origin_y + line.y1 },

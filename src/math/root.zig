@@ -1,12 +1,14 @@
 //! Bounded, UI-independent math parsing and layout.
 const std = @import("std");
+const symbols = @import("symbols.zig");
 
 pub const max_source_bytes = 4096;
 pub const max_depth = 32;
 pub const max_ops = 1024;
 pub const Error = error{ Invalid, UnsupportedCommand, TooLong, TooDeep, TooManyOps, InvalidMetrics };
-pub const Font = enum { upright, italic, bold };
-pub const Style = struct { level: u8 = 0, font: Font = .italic };
+pub const Font = enum { upright, italic, bold, blackboard, calligraphic, mono };
+pub const Color = enum { default, red, blue, green };
+pub const Style = struct { level: u8 = 0, font: Font = .italic, color: Color = .default };
 pub const Metrics = struct { width: f32, ascent: f32, descent: f32, em: f32 };
 pub const Measure = *const fn (context: ?*anyopaque, codepoint: u21, style: Style) Metrics;
 pub const Op = union(enum) {
@@ -24,6 +26,13 @@ pub const Layout = struct {
         return result.ops[0..result.count];
     }
 };
+
+fn colorName(name: []const u8) ?Color {
+    if (std.mem.eql(u8, name, "red")) return .red;
+    if (std.mem.eql(u8, name, "blue")) return .blue;
+    if (std.mem.eql(u8, name, "green")) return .green;
+    return null;
+}
 
 const Parser = struct {
     source: []const u8,
@@ -125,6 +134,29 @@ const Parser = struct {
         return .{ .width = (try parser.em(style)) * factor, .first = parser.layout.count, .last = parser.layout.count };
     }
 
+    fn groupRaw(parser: *Parser) Error![]const u8 {
+        while (parser.at < parser.source.len and std.ascii.isWhitespace(parser.source[parser.at])) : (parser.at += 1) {}
+        if (parser.at >= parser.source.len or parser.source[parser.at] != '{') return error.Invalid;
+        parser.at += 1;
+        const start = parser.at;
+        var level: usize = 1;
+        while (parser.at < parser.source.len) : (parser.at += 1) {
+            switch (parser.source[parser.at]) {
+                '{' => level += 1,
+                '}' => {
+                    level -= 1;
+                    if (level == 0) {
+                        const result = parser.source[start..parser.at];
+                        parser.at += 1;
+                        return result;
+                    }
+                },
+                else => {},
+            }
+        }
+        return error.Invalid;
+    }
+
     fn literal(parser: *Parser, text: []const u8, style: Style) Error!Box {
         var row = Box{ .first = parser.layout.count, .last = parser.layout.count };
         var i: usize = 0;
@@ -204,18 +236,96 @@ const Parser = struct {
     }
 
     fn groupLiteral(parser: *Parser, style: Style) Error!Box {
-        while (parser.at < parser.source.len and std.ascii.isWhitespace(parser.source[parser.at])) : (parser.at += 1) {}
-        if (parser.at >= parser.source.len or parser.source[parser.at] != '{') return error.Invalid;
+        return parser.literal(try parser.groupRaw(), style);
+    }
+
+    fn fragment(parser: *Parser, source: []const u8, style: Style, depth: usize) Error!Box {
+        var child: Parser = .{ .source = source, .measure = parser.measure, .context = parser.context };
+        const box = try child.sequence(style, depth, false);
+        if (child.at != source.len) return error.Invalid;
+        const first = parser.layout.count;
+        for (child.layout.operations()) |op| try parser.push(op);
+        return .{ .width = box.width, .up = box.up, .down = box.down, .first = first, .last = parser.layout.count };
+    }
+
+    fn environment(parser: *Parser, env: []const u8, style: Style, depth: usize) Error!Box {
+        const begin = std.mem.indexOfPos(u8, parser.source, parser.at, "\\end{") orelse return error.Invalid;
+        const name_start = begin + 5;
+        if (name_start + env.len + 1 > parser.source.len or
+            !std.mem.eql(u8, parser.source[name_start .. name_start + env.len], env) or
+            parser.source[name_start + env.len] != '}') return error.Invalid;
+        const body = parser.source[parser.at..begin];
+        parser.at = name_start + env.len + 1;
+        if (std.mem.eql(u8, env, "matrix") or std.mem.eql(u8, env, "pmatrix") or
+            std.mem.eql(u8, env, "bmatrix") or std.mem.eql(u8, env, "vmatrix") or
+            std.mem.eql(u8, env, "Vmatrix") or std.mem.eql(u8, env, "cases") or
+            std.mem.eql(u8, env, "align") or std.mem.eql(u8, env, "aligned"))
+            return parser.rows(body, style, depth + 1, env);
+        return parser.fragment(body, style, depth + 1);
+    }
+
+    fn rows(parser: *Parser, source: []const u8, style: Style, depth: usize, env: []const u8) Error!Box {
+        var result = Box{ .first = parser.layout.count, .last = parser.layout.count };
+        var row_start: usize = 0;
+        var row_y: f32 = 0;
+        var max_width: f32 = 0;
+        while (true) {
+            const row_end = std.mem.indexOfPos(u8, source, row_start, "\\\\") orelse source.len;
+            const row_source = source[row_start..row_end];
+            var cell_start: usize = 0;
+            var row_width: f32 = 0;
+            var row_up: f32 = 0;
+            var row_down: f32 = 0;
+            while (true) {
+                const cell_end = std.mem.indexOfScalarPos(u8, row_source, cell_start, '&') orelse row_source.len;
+                const cell = std.mem.trim(u8, row_source[cell_start..cell_end], " \t\r\n");
+                const box = try parser.fragment(cell, style, depth);
+                parser.shift(box, row_width, row_y);
+                row_width += box.width + (try parser.em(style)) * 0.7;
+                row_up = @max(row_up, box.up - row_y);
+                row_down = @max(row_down, box.down + row_y);
+                if (cell_end == row_source.len) break;
+                cell_start = cell_end + 1;
+            }
+            max_width = @max(max_width, row_width);
+            result.up = @max(result.up, row_up);
+            result.down = @max(result.down, row_down);
+            result.last = parser.layout.count;
+            if (row_end == source.len) break;
+            row_y += row_up + row_down + (try parser.em(style)) * 0.35;
+            row_start = row_end + 2;
+        }
+        result.width = max_width;
+        if (std.mem.eql(u8, env, "cases")) {
+            const em_size = try parser.em(style);
+            try parser.push(.{ .stroke = .{ .x1 = 0, .y1 = -result.up, .x2 = 0, .y2 = result.down, .width = @max(1, em_size / 18) } });
+            result.first = @min(result.first, parser.layout.count - 1);
+            result.last = parser.layout.count;
+        } else if (std.mem.eql(u8, env, "pmatrix") or std.mem.eql(u8, env, "bmatrix") or std.mem.eql(u8, env, "vmatrix") or std.mem.eql(u8, env, "Vmatrix")) {
+            const em_size = try parser.em(style);
+            const left: u21 = if (std.mem.eql(u8, env, "pmatrix")) '(' else if (std.mem.eql(u8, env, "bmatrix")) '[' else '|';
+            const right: u21 = if (std.mem.eql(u8, env, "pmatrix")) ')' else if (std.mem.eql(u8, env, "bmatrix")) ']' else '|';
+            try parser.push(.{ .glyph = .{ .codepoint = left, .style = style, .x = -em_size * 0.4, .baseline = 0 } });
+            try parser.push(.{ .glyph = .{ .codepoint = right, .style = style, .x = result.width, .baseline = 0 } });
+            result.first = @min(result.first, parser.layout.count - 2);
+            result.last = parser.layout.count;
+            result.width += em_size * 0.8;
+        }
+        return result;
+    }
+
+    fn bracketRaw(parser: *Parser) Error!?[]const u8 {
+        if (parser.at >= parser.source.len or parser.source[parser.at] != '[') return null;
         parser.at += 1;
         const start = parser.at;
         var level: usize = 1;
         while (parser.at < parser.source.len) : (parser.at += 1) {
             switch (parser.source[parser.at]) {
-                '{' => level += 1,
-                '}' => {
+                '[' => level += 1,
+                ']' => {
                     level -= 1;
                     if (level == 0) {
-                        const result = try parser.literal(parser.source[start..parser.at], style);
+                        const result = parser.source[start..parser.at];
                         parser.at += 1;
                         return result;
                     }
@@ -224,6 +334,10 @@ const Parser = struct {
             }
         }
         return error.Invalid;
+    }
+
+    fn skipBracket(parser: *Parser) Error!void {
+        _ = try parser.bracketRaw();
     }
 
     fn atom(parser: *Parser, style: Style, depth: usize) Error!Box {
@@ -235,6 +349,22 @@ const Parser = struct {
         }
         if (ch == '\\') {
             const name = try parser.commandName();
+            if (std.mem.eql(u8, name, "begin")) {
+                const env = try parser.groupRaw();
+                return parser.environment(env, style, depth);
+            }
+            if (std.mem.eql(u8, name, "textcolor")) {
+                const color = colorName(try parser.groupRaw()) orelse return error.Invalid;
+                var colored = style;
+                colored.color = color;
+                return parser.argument(colored, depth);
+            }
+            if (std.mem.eql(u8, name, "color")) {
+                const color = colorName(try parser.groupRaw()) orelse return error.Invalid;
+                var colored = style;
+                colored.color = color;
+                return parser.sequence(colored, depth, false);
+            }
             if (std.mem.eql(u8, name, "frac") or std.mem.eql(u8, name, "dfrac") or std.mem.eql(u8, name, "tfrac")) {
                 const fraction_style = if (std.mem.eql(u8, name, "tfrac")) smaller(style) else style;
                 const numerator = try parser.argument(smaller(fraction_style), depth);
@@ -253,6 +383,7 @@ const Parser = struct {
                 return parser.withScripts(style, depth, result);
             }
             if (std.mem.eql(u8, name, "sqrt")) {
+                try parser.skipBracket();
                 const body = try parser.argument(style, depth);
                 const em_size = try parser.em(style);
                 const hook = @max(5, em_size / 2);
@@ -268,19 +399,32 @@ const Parser = struct {
                 const result: Box = .{ .width = hook + body.width + gap, .up = body.up + gap, .down = body.down, .first = first, .last = parser.layout.count };
                 return parser.withScripts(style, depth, result);
             }
-            if (std.mem.eql(u8, name, "text") or std.mem.eql(u8, name, "mathrm") or std.mem.eql(u8, name, "operatorname"))
-                return parser.withScripts(style, depth, try parser.groupLiteral(.{ .level = style.level, .font = .upright }));
-            if (std.mem.eql(u8, name, "mathbf") or std.mem.eql(u8, name, "mathbb"))
-                return parser.withScripts(style, depth, try parser.groupLiteral(.{ .level = style.level, .font = .bold }));
+            if (std.mem.eql(u8, name, "text") or std.mem.eql(u8, name, "mathrm") or std.mem.eql(u8, name, "operatorname") or std.mem.eql(u8, name, "mathit") or std.mem.eql(u8, name, "mathtt") or std.mem.eql(u8, name, "mathcal") or std.mem.eql(u8, name, "mathscr")) {
+                const font: Font = if (std.mem.eql(u8, name, "text") or std.mem.eql(u8, name, "mathrm") or std.mem.eql(u8, name, "operatorname")) .upright else if (std.mem.eql(u8, name, "mathtt")) .mono else if (std.mem.eql(u8, name, "mathcal") or std.mem.eql(u8, name, "mathscr")) .calligraphic else if (std.mem.eql(u8, name, "mathit")) .italic else .upright;
+                return parser.withScripts(style, depth, try parser.groupLiteral(.{ .level = style.level, .font = font, .color = style.color }));
+            }
+            if (std.mem.eql(u8, name, "mathbf") or std.mem.eql(u8, name, "mathbb") or std.mem.eql(u8, name, "boldsymbol") or std.mem.eql(u8, name, "bm")) {
+                const font: Font = if (std.mem.eql(u8, name, "mathbb")) .blackboard else .bold;
+                return parser.withScripts(style, depth, try parser.groupLiteral(.{ .level = style.level, .font = font, .color = style.color }));
+            }
             if (std.mem.eql(u8, name, "left") or std.mem.eql(u8, name, "right")) return parser.delimiter(style);
             if (std.mem.eql(u8, name, "quad")) return parser.spacing(style, 1);
+            if (std.mem.eql(u8, name, "qquad")) return parser.spacing(style, 2);
+            if (std.mem.eql(u8, name, " ")) return parser.spacing(style, 0.3333);
+            if (std.mem.eql(u8, name, "\\")) return parser.spacing(style, 0);
+            if (std.mem.eql(u8, name, "backslash")) return parser.glyph('\\', style);
             if (std.mem.eql(u8, name, ",")) return parser.spacing(style, 0.1667);
             if (std.mem.eql(u8, name, ";")) return parser.spacing(style, 0.2778);
             if (std.mem.eql(u8, name, ":")) return parser.spacing(style, 0.2222);
             if (std.mem.eql(u8, name, "!")) return parser.spacing(style, -0.1667);
-            if (std.mem.eql(u8, name, "overline") or std.mem.eql(u8, name, "underline")) return parser.accent(try parser.argument(style, depth), style, false);
-            if (std.mem.eql(u8, name, "vec")) return parser.accent(try parser.argument(style, depth), style, true);
-            if (std.mem.eql(u8, name, "log") or std.mem.eql(u8, name, "ln") or std.mem.eql(u8, name, "sin") or std.mem.eql(u8, name, "cos") or std.mem.eql(u8, name, "tan") or std.mem.eql(u8, name, "lim")) return parser.withScripts(style, depth, try parser.literal(name, .{ .level = style.level, .font = .upright }));
+            if (std.mem.eql(u8, name, "overline") or std.mem.eql(u8, name, "underline") or std.mem.eql(u8, name, "bar") or std.mem.eql(u8, name, "hat") or std.mem.eql(u8, name, "dot") or std.mem.eql(u8, name, "ddot")) return parser.accent(try parser.argument(style, depth), style, false);
+            if (std.mem.eql(u8, name, "vec") or std.mem.eql(u8, name, "overrightarrow") or std.mem.eql(u8, name, "overleftarrow")) return parser.accent(try parser.argument(style, depth), style, true);
+            if (std.mem.eql(u8, name, "overset") or std.mem.eql(u8, name, "underset") or std.mem.eql(u8, name, "xlongequal")) {
+                try parser.skipBracket();
+                _ = try parser.argument(smaller(style), depth);
+                return parser.argument(style, depth);
+            }
+            if (std.mem.eql(u8, name, "log") or std.mem.eql(u8, name, "ln") or std.mem.eql(u8, name, "exp") or std.mem.eql(u8, name, "sin") or std.mem.eql(u8, name, "cos") or std.mem.eql(u8, name, "tan") or std.mem.eql(u8, name, "lim")) return parser.withScripts(style, depth, try parser.literal(name, .{ .level = style.level, .font = .upright }));
             if (symbol(name)) |cp| return parser.withScripts(style, depth, try parser.glyph(cp, style));
             return error.UnsupportedCommand;
         }
@@ -334,7 +478,7 @@ fn smaller(style: Style) Style {
 }
 
 pub fn symbol(name: []const u8) ?u21 {
-    const symbols = .{
+    return symbols.get(name);
         .{ "alpha", @as(u21, 0x03b1) },      .{ "beta", @as(u21, 0x03b2) },      .{ "gamma", @as(u21, 0x03b3) },
         .{ "delta", @as(u21, 0x03b4) },      .{ "epsilon", @as(u21, 0x03b5) },   .{ "theta", @as(u21, 0x03b8) },
         .{ "lambda", @as(u21, 0x03bb) },     .{ "mu", @as(u21, 0x03bc) },        .{ "pi", @as(u21, 0x03c0) },
@@ -342,15 +486,9 @@ pub fn symbol(name: []const u8) ?u21 {
         .{ "omega", @as(u21, 0x03c9) },      .{ "Gamma", @as(u21, 0x0393) },     .{ "Delta", @as(u21, 0x0394) },
         .{ "Theta", @as(u21, 0x0398) },      .{ "Lambda", @as(u21, 0x039b) },    .{ "Pi", @as(u21, 0x03a0) },
         .{ "Sigma", @as(u21, 0x03a3) },      .{ "Phi", @as(u21, 0x03a6) },       .{ "Omega", @as(u21, 0x03a9) },
-        .{ "times", @as(u21, 0x00d7) },      .{ "cdot", @as(u21, 0x00b7) },      .{ "pm", @as(u21, 0x00b1) },
         .{ "neq", @as(u21, 0x2260) },        .{ "le", @as(u21, 0x2264) },        .{ "leq", @as(u21, 0x2264) },
         .{ "ge", @as(u21, 0x2265) },         .{ "geq", @as(u21, 0x2265) },       .{ "approx", @as(u21, 0x2248) },
-        .{ "infty", @as(u21, 0x221e) },      .{ "to", @as(u21, 0x2192) },
         .{ "rightarrow", @as(u21, 0x2192) }, .{ "leftarrow", @as(u21, 0x2190) }, .{ "sum", @as(u21, 0x2211) },
-        .{ "int", @as(u21, 0x222b) },
-    };
-    inline for (symbols) |entry| if (std.mem.eql(u8, name, entry[0])) return entry[1];
-    return null;
 }
 
 pub fn layout(output: *Layout, source: []const u8, measure: Measure, context: ?*anyopaque) Error!void {
@@ -438,6 +576,9 @@ test "math layout emits positioned glyph and strokes for common formulas" {
     var text_formula: Layout = .{};
     try layout(&text_formula, "\\text{where } \\mathrm{d}x = \\vec{v} \\cdot dt", Test.measure, null);
     try std.testing.expect(text_formula.box.width > 0);
+    var gaussian: Layout = .{};
+    try layout(&gaussian, "p(x) = \\frac{1}{\\sqrt{2 \\pi \\sigma^2}} \\exp \\left(-\\frac{(x - \\mu)^2}{2\\sigma^2} \\right)", Test.measure, null);
+    try std.testing.expect(gaussian.box.width > 0);
     var unsupported: Layout = .{};
     try std.testing.expectError(error.UnsupportedCommand, layout(&unsupported, "\\unknown", Test.measure, null));
     try std.testing.expectEqual(@as(u16, 0), unsupported.count);
