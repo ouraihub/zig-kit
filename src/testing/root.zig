@@ -4,17 +4,16 @@
 //! over it. Session owns one Tester and provides semantic interaction helpers.
 const std = @import("std");
 const ui = @import("nanoui").ui;
+const RenderResult = @typeInfo(@TypeOf(ui.Tester.render)).@"fn".return_type.?;
+pub const Image = @typeInfo(RenderResult).error_union.payload;
+pub const TextSystem = @typeInfo(@FieldType(ui.Tester, "text")).pointer.child;
+pub const Element = ui.access.Element;
 
 pub const Session = struct {
     inner: ui.Tester,
     ctx: *ui.Context,
 
-    pub fn init(
-        session: *Session,
-        allocator: std.mem.Allocator,
-        view: ui.View,
-        options: ui.TesterOptions,
-    ) !void {
+    pub fn init(session: *Session, allocator: std.mem.Allocator, view: ui.View, options: ui.TesterOptions) !void {
         session.inner = undefined;
         try session.inner.init(allocator, view, options);
         session.ctx = &session.inner.ctx;
@@ -30,6 +29,10 @@ pub const Session = struct {
 
     pub fn settle(session: *Session, max_seconds: f32) void {
         session.inner.settle(max_seconds);
+    }
+
+    pub fn advance(session: *Session, seconds: f32) void {
+        session.inner.advance(seconds);
     }
 
     pub fn resize(session: *Session, width: f32, height: f32) void {
@@ -57,9 +60,11 @@ pub const Session = struct {
     }
 
     pub fn control(session: *Session, label: []const u8) ?ui.Rect {
-        for (session.ctx.a11y_items.items) |item| {
-            if (std.mem.eql(u8, item.label, label)) return session.ctx.rects.get(item.id);
-        }
+        var arena = std.heap.ArenaAllocator.init(session.inner.gpa);
+        defer arena.deinit();
+        var items: std.ArrayList(ui.access.Element) = .empty;
+        ui.access.tree(session.ctx, arena.allocator(), &items) catch return null;
+        for (items.items) |item| if (std.mem.eql(u8, item.label, label)) return item.rect;
         return null;
     }
 
@@ -67,16 +72,51 @@ pub const Session = struct {
         return session.control(label) orelse error.ControlNotFound;
     }
 
-    pub fn isSelected(session: *Session, label: []const u8) !bool {
-        for (session.ctx.a11y_items.items) |item| {
-            if (std.mem.eql(u8, item.label, label)) return item.selected;
+    pub fn expectControlRole(session: *Session, label: []const u8, role: ui.access.Role) !ui.Rect {
+        const item = try session.expectElement(label, role);
+        return item.rect;
+    }
+
+    pub fn expectElement(session: *Session, label: []const u8, role: ui.access.Role) !Element {
+        var arena = std.heap.ArenaAllocator.init(session.inner.gpa);
+        defer arena.deinit();
+        var items: std.ArrayList(Element) = .empty;
+        try ui.access.tree(session.ctx, arena.allocator(), &items);
+        for (items.items) |item| {
+            if (item.role == role and std.mem.eql(u8, item.label, label)) return item;
         }
         return error.ControlNotFound;
     }
 
-    pub fn clickControl(session: *Session, label: []const u8) !void {
-        const rect = try session.expectControl(label);
-        session.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+    pub fn isSelected(session: *Session, label: []const u8) !bool {
+        var found = false;
+        for (session.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, item.label, label)) continue;
+            found = true;
+            if (item.selected) return true;
+        }
+        if (found) return false;
+        return error.ControlNotFound;
+    }
+
+    pub fn registeredSelected(session: *Session, label: []const u8) !bool {
+        var found = false;
+        for (session.ctx.a11y_items.items) |item| {
+            if (!std.mem.eql(u8, item.label, label)) continue;
+            found = true;
+            if (item.selected) return true;
+        }
+        if (found) return false;
+        return error.ControlNotFound;
+    }
+
+    pub fn clickControl(session: *Session, label: []const u8, role: ui.access.Role) !void {
+        const element = try session.expectElement(label, role);
+        session.inner.click(element.rect.x + element.rect.w / 2, element.rect.y + element.rect.h / 2);
+    }
+
+    pub fn moveTo(session: *Session, x: f32, y: f32) void {
+        session.inner.moveTo(x, y);
     }
 
     pub fn move(session: *Session, x: f32, y: f32) void {
@@ -139,6 +179,24 @@ pub const Session = struct {
             .alt = if (@hasField(Fields, "alt")) mods.alt else false,
             .shift = if (@hasField(Fields, "shift")) mods.shift else false,
         });
+    }
+
+    pub fn textSystem(session: *Session) *TextSystem {
+        return session.inner.text;
+    }
+
+    pub fn render(session: *Session, allocator: std.mem.Allocator) !Image {
+        return session.inner.render(allocator);
+    }
+
+    pub fn screenshot(session: *Session, path: []const u8) !void {
+        try session.inner.screenshot(path);
+    }
+
+    pub fn writePng(session: *Session, allocator: std.mem.Allocator, io: std.Io, path: []const u8) !void {
+        const pixels = try session.inner.render(allocator);
+        defer pixels.deinit(allocator);
+        try ui.png.writePng(allocator, io, path, pixels);
     }
 
     pub fn tester(session: *Session) *ui.Tester {
