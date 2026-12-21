@@ -601,6 +601,12 @@ test "math layout emits positioned glyph and strokes for common formulas" {
     var kl: Layout = .{};
     try layout(&kl, "D_{KL}(P \\parallel Q) = \\int P(x) \\log \\frac{P(x)}{Q(x)} dx", Test.measure, null);
     try std.testing.expect(kl.box.width > 0);
+    var matrices: Layout = .{};
+    try layout(&matrices, "\\begin{bmatrix} a & b \\\\ c & d \\end{bmatrix} + \\begin{pmatrix} x & y \\\\ z & w \\end{pmatrix}", Test.measure, null);
+    try std.testing.expect(matrices.box.width > 0);
+    var cases: Layout = .{};
+    try layout(&cases, "\\begin{cases} ax + by = c \\\\ dx + ey = f \\end{cases}", Test.measure, null);
+    try std.testing.expect(cases.box.width > 0);
     var unsupported: Layout = .{};
     try std.testing.expectError(error.UnsupportedCommand, layout(&unsupported, "\\unknown", Test.measure, null));
     try std.testing.expectEqual(@as(u16, 0), unsupported.count);
