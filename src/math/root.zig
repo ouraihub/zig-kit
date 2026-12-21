@@ -121,6 +121,111 @@ const Parser = struct {
         return parser.source[start..parser.at];
     }
 
+    fn spacing(parser: *Parser, style: Style, factor: f32) Error!Box {
+        return .{ .width = (try parser.em(style)) * factor, .first = parser.layout.count, .last = parser.layout.count };
+    }
+
+    fn literal(parser: *Parser, text: []const u8, style: Style) Error!Box {
+        var row = Box{ .first = parser.layout.count, .last = parser.layout.count };
+        var i: usize = 0;
+        while (i < text.len) {
+            const len = std.unicode.utf8ByteSequenceLength(text[i]) catch return error.Invalid;
+            if (i + len > text.len) return error.Invalid;
+            const cp = std.unicode.utf8Decode(text[i .. i + len]) catch return error.Invalid;
+            parser.append(&row, try parser.glyph(cp, style), 0);
+            i += len;
+        }
+        return row;
+    }
+
+    fn accent(parser: *Parser, body: Box, style: Style, arrow: bool) Error!Box {
+        const em_size = try parser.em(style);
+        const gap = @max(1, em_size / 10);
+        const y = -body.up - gap;
+        parser.shift(body, 0, 0);
+        try parser.push(.{ .stroke = .{ .x1 = 0, .y1 = y, .x2 = body.width, .y2 = y, .width = @max(1, em_size / 18) } });
+        if (arrow) {
+            const wing = @max(2, em_size / 5);
+            try parser.push(.{ .stroke = .{ .x1 = body.width, .y1 = y, .x2 = body.width - wing, .y2 = y + wing / 2, .width = @max(1, em_size / 18) } });
+            try parser.push(.{ .stroke = .{ .x1 = body.width, .y1 = y, .x2 = body.width - wing, .y2 = y - wing / 2, .width = @max(1, em_size / 18) } });
+        }
+        return .{ .width = body.width, .up = body.up + gap, .down = body.down, .first = body.first, .last = parser.layout.count };
+    }
+
+    fn withScripts(parser: *Parser, style: Style, depth: usize, base: Box) Error!Box {
+        var result = base;
+        var upper: ?Box = null;
+        var lower: ?Box = null;
+        while (parser.at < parser.source.len and (parser.source[parser.at] == '^' or parser.source[parser.at] == '_')) {
+            const marker = parser.source[parser.at];
+            parser.at += 1;
+            if (marker == '^') {
+                if (upper != null) return error.Invalid;
+                upper = try parser.argument(smaller(style), depth);
+            } else {
+                if (lower != null) return error.Invalid;
+                lower = try parser.argument(smaller(style), depth);
+            }
+        }
+        if (upper == null and lower == null) return result;
+        const em_size = try parser.em(style);
+        const gap = @max(1, em_size / 10);
+        const x = result.width + gap;
+        var script_width: f32 = 0;
+        if (upper) |u| {
+            const y = -@max(em_size / 2, result.up - em_size / 4) - u.down;
+            parser.shift(u, x, y);
+            result.up = @max(result.up, u.up - y);
+            script_width = @max(script_width, u.width);
+        }
+        if (lower) |l| {
+            const y = @max(em_size / 6, result.down) + l.up / 2;
+            parser.shift(l, x, y);
+            result.down = @max(result.down, y + l.down);
+            script_width = @max(script_width, l.width);
+        }
+        result.width += gap + script_width;
+        result.last = parser.layout.count;
+        return result;
+    }
+
+    fn delimiter(parser: *Parser, style: Style) Error!Box {
+        if (parser.at >= parser.source.len) return error.Invalid;
+        if (parser.source[parser.at] == '\\') {
+            const name = try parser.commandName();
+            if (symbol(name)) |cp| return parser.glyph(cp, style);
+            return error.UnsupportedCommand;
+        }
+        const len = if (parser.source[parser.at] < 0x80) @as(usize, 1) else std.unicode.utf8ByteSequenceLength(parser.source[parser.at]) catch return error.Invalid;
+        if (parser.at + len > parser.source.len) return error.Invalid;
+        const cp = std.unicode.utf8Decode(parser.source[parser.at .. parser.at + len]) catch return error.Invalid;
+        parser.at += len;
+        return parser.glyph(cp, style);
+    }
+
+    fn groupLiteral(parser: *Parser, style: Style) Error!Box {
+        while (parser.at < parser.source.len and std.ascii.isWhitespace(parser.source[parser.at])) : (parser.at += 1) {}
+        if (parser.at >= parser.source.len or parser.source[parser.at] != '{') return error.Invalid;
+        parser.at += 1;
+        const start = parser.at;
+        var level: usize = 1;
+        while (parser.at < parser.source.len) : (parser.at += 1) {
+            switch (parser.source[parser.at]) {
+                '{' => level += 1,
+                '}' => {
+                    level -= 1;
+                    if (level == 0) {
+                        const result = try parser.literal(parser.source[start..parser.at], style);
+                        parser.at += 1;
+                        return result;
+                    }
+                },
+                else => {},
+            }
+        }
+        return error.Invalid;
+    }
+
     fn atom(parser: *Parser, style: Style, depth: usize) Error!Box {
         if (depth > max_depth) return error.TooDeep;
         const ch = parser.source[parser.at];
@@ -130,10 +235,11 @@ const Parser = struct {
         }
         if (ch == '\\') {
             const name = try parser.commandName();
-            if (std.mem.eql(u8, name, "frac")) {
-                const numerator = try parser.argument(smaller(style), depth);
-                const denominator = try parser.argument(smaller(style), depth);
-                const em_size = try parser.em(style);
+            if (std.mem.eql(u8, name, "frac") or std.mem.eql(u8, name, "dfrac") or std.mem.eql(u8, name, "tfrac")) {
+                const fraction_style = if (std.mem.eql(u8, name, "tfrac")) smaller(style) else style;
+                const numerator = try parser.argument(smaller(fraction_style), depth);
+                const denominator = try parser.argument(smaller(fraction_style), depth);
+                const em_size = try parser.em(fraction_style);
                 const gap = @max(2, em_size / 7);
                 const width = @max(numerator.width, denominator.width) + 2 * gap;
                 const axis = -em_size / 4;
@@ -143,7 +249,8 @@ const Parser = struct {
                 parser.shift(denominator, (width - denominator.width) / 2, bottom_y);
                 const first = numerator.first;
                 try parser.push(.{ .stroke = .{ .x1 = 0, .y1 = axis, .x2 = width, .y2 = axis, .width = @max(1, em_size / 18) } });
-                return .{ .width = width, .up = numerator.up - top_y, .down = @max(0, bottom_y + denominator.down), .first = first, .last = parser.layout.count };
+                const result: Box = .{ .width = width, .up = numerator.up - top_y, .down = @max(0, bottom_y + denominator.down), .first = first, .last = parser.layout.count };
+                return parser.withScripts(style, depth, result);
             }
             if (std.mem.eql(u8, name, "sqrt")) {
                 const body = try parser.argument(style, depth);
@@ -158,9 +265,23 @@ const Parser = struct {
                 try parser.push(.{ .stroke = .{ .x1 = hook / 4, .y1 = bottom_y - hook, .x2 = hook / 2, .y2 = bottom_y, .width = @max(1, em_size / 17) } });
                 try parser.push(.{ .stroke = .{ .x1 = hook / 2, .y1 = bottom_y, .x2 = hook, .y2 = top_y, .width = @max(1, em_size / 17) } });
                 try parser.push(.{ .stroke = .{ .x1 = hook, .y1 = top_y, .x2 = hook + body.width, .y2 = top_y, .width = @max(1, em_size / 17) } });
-                return .{ .width = hook + body.width + gap, .up = body.up + gap, .down = body.down, .first = first, .last = parser.layout.count };
+                const result: Box = .{ .width = hook + body.width + gap, .up = body.up + gap, .down = body.down, .first = first, .last = parser.layout.count };
+                return parser.withScripts(style, depth, result);
             }
-            if (symbol(name)) |cp| return parser.glyph(cp, style);
+            if (std.mem.eql(u8, name, "text") or std.mem.eql(u8, name, "mathrm") or std.mem.eql(u8, name, "operatorname"))
+                return parser.withScripts(style, depth, try parser.groupLiteral(.{ .level = style.level, .font = .upright }));
+            if (std.mem.eql(u8, name, "mathbf") or std.mem.eql(u8, name, "mathbb"))
+                return parser.withScripts(style, depth, try parser.groupLiteral(.{ .level = style.level, .font = .bold }));
+            if (std.mem.eql(u8, name, "left") or std.mem.eql(u8, name, "right")) return parser.delimiter(style);
+            if (std.mem.eql(u8, name, "quad")) return parser.spacing(style, 1);
+            if (std.mem.eql(u8, name, ",")) return parser.spacing(style, 0.1667);
+            if (std.mem.eql(u8, name, ";")) return parser.spacing(style, 0.2778);
+            if (std.mem.eql(u8, name, ":")) return parser.spacing(style, 0.2222);
+            if (std.mem.eql(u8, name, "!")) return parser.spacing(style, -0.1667);
+            if (std.mem.eql(u8, name, "overline") or std.mem.eql(u8, name, "underline")) return parser.accent(try parser.argument(style, depth), style, false);
+            if (std.mem.eql(u8, name, "vec")) return parser.accent(try parser.argument(style, depth), style, true);
+            if (std.mem.eql(u8, name, "log") or std.mem.eql(u8, name, "ln") or std.mem.eql(u8, name, "sin") or std.mem.eql(u8, name, "cos") or std.mem.eql(u8, name, "tan") or std.mem.eql(u8, name, "lim")) return parser.withScripts(style, depth, try parser.literal(name, .{ .level = style.level, .font = .upright }));
+            if (symbol(name)) |cp| return parser.withScripts(style, depth, try parser.glyph(cp, style));
             return error.UnsupportedCommand;
         }
         const first = parser.at;
@@ -310,6 +431,12 @@ test "math layout emits positioned glyph and strokes for common formulas" {
     try std.testing.expectEqual(@as(usize, 1), strokes);
     var root: Layout = .{};
     try layout(&root, "\\sqrt{x^2+\\alpha}", Test.measure, null);
+    var reference_formula: Layout = .{};
+    try layout(&reference_formula, "C = AB, \\quad C_{ij} = \\sum_{k=1}^{n} A_{ik} B_{kj}, \\quad C \\in \\mathbb{R}^{m\\times p}", Test.measure, null);
+    try std.testing.expect(reference_formula.box.width > 0);
+    var text_formula: Layout = .{};
+    try layout(&text_formula, "\\text{where } \\mathrm{d}x = \\vec{v} \\cdot dt", Test.measure, null);
+    try std.testing.expect(text_formula.box.width > 0);
     var unsupported: Layout = .{};
     try std.testing.expectError(error.UnsupportedCommand, layout(&unsupported, "\\unknown", Test.measure, null));
     try std.testing.expectEqual(@as(u16, 0), unsupported.count);
