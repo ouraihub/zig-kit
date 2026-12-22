@@ -43,7 +43,7 @@ pub fn build(b: *std.Build) void {
     const curl_cache_relative = b.graph.environ_map.get("ZIG_KIT_CURL_CACHE") orelse default_curl_cache;
     const curl_cache = std.fs.path.resolve(b.allocator, &.{curl_cache_relative}) catch @panic("out of memory");
     const design_enabled = b.option(bool, "design", "Enable NanoUI design and desktop example");
-    if (design_enabled orelse true) addDesign(b, target, optimize, activity, math);
+    if (design_enabled orelse true) addDesign(b, target, optimize, activity, math, note, diagram);
 
     const support = b.addModule("zig_kit_support", .{
         .root_source_file = b.path("src/support/root.zig"),
@@ -73,7 +73,15 @@ pub fn build(b: *std.Build) void {
     }
 }
 
-fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.Optimize, activity: *std.Build.Module, math: *std.Build.Module) void {
+fn addDesign(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.Optimize,
+    activity: *std.Build.Module,
+    math: *std.Build.Module,
+    note: *std.Build.Module,
+    diagram: *std.Build.Module,
+) void {
     const dependency = b.lazyDependency("nanoui", .{
         .target = target,
         .optimize = optimize,
@@ -94,6 +102,20 @@ fn addDesign(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.buil
             .{ .name = "zig_kit_math", .module = math },
         },
     });
+    const note_editor = b.addModule("zig_kit_note_editor", .{
+        .root_source_file = b.path("src/note_editor/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "zig_kit_note", .module = note },
+            .{ .name = "zig_kit_design", .module = design },
+            .{ .name = "zig_kit_math", .module = math },
+            .{ .name = "zig_kit_diagram", .module = diagram },
+        },
+    });
+    if (target.result.os.tag == .windows) note_editor.linkSystemLibrary("imm32", .{});
+    b.step("test-note-editor", "Test embedded note editor behavior")
+        .dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = note_editor })).step);
     const ai_ui = b.addModule("zig_kit_ai_ui", .{
         .root_source_file = b.path("src/ai_ui/root.zig"),
         .target = target,

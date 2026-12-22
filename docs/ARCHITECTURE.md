@@ -14,7 +14,8 @@
 
 ```text
 zig-kit/src/design/       Yoru、语义角色、代码主题、NanoUI 设计原语
-zig-kit/src/note/         Ink 与 Desk 共用的文档事务和字节位置规则
+zig-kit/src/note/         Ink 与 Desk 共用的文档事务、Markdown 语义和编辑规则
+zig-kit/src/note_editor/  两端共用的 NanoUI 工具栏、正文、编辑弹层与状态信息
 zig-kit/src/diagram/      被动 Mermaid 流程图解析与正交流程布局
 zig-kit/src/ai/            Provider、模型、请求、响应、传输
 zig-kit/src/ai_ui/         可复用 AI 控件和面板
@@ -28,6 +29,7 @@ zig-kit/src/platform/      操作系统实现；仅通过窄接口暴露
 |---|---|---|
 | `design` | NanoUI 类型、locale、值类型 | 应用状态、文件 IO、应用仓库 |
 | `note` | std、文本与领域值类型 | 应用、文件 IO、design、NanoUI、AI 与传输 |
+| `note_editor` | `note`、design、NanoUI、数学和图表渲染 | 应用窗口编排、文件与会话持久化、应用仓库 |
 | `diagram` | std | 应用、UI、字体测量、绘制、文件 IO、网络 |
 | `ai` | std、传输接口、support | NanoUI、产品页面、应用路由 |
 | `ai_ui` | design、ai、NanoUI | 应用 store、应用导航 |
@@ -46,7 +48,7 @@ zig-kit/src/platform/      操作系统实现；仅通过窄接口暴露
 
 ## 4. 共享笔记边界
 
-`zig_kit_note` 是 Ink 和 Desk 共用的公开构建模块，提供正文事务、撤销/重做、UTF-8／CRLF 位置和输入差量。文件和工作区能力不在此模块；Markdown 展示由各应用适配。独立验证：`zig build -Ddesign=false test-note`。
+`zig_kit_note` 提供正文事务、撤销/重做、UTF-8／CRLF 位置、输入差量和 Markdown 语义。独立验证：`zig build -Ddesign=false test-note`。Ink 与 Desk 用 `zig_kit_note_editor` 直接嵌入同一 NanoUI 编辑面板，其他前端仍可只依赖 `zig_kit_note`。窗口、标签、打开保存及关闭确认由宿主拥有。
 
 核心不绘制页面、不保存应用偏好、不做文件 IO，也不持有 `zig-ink`/`zig-desk` 状态。文件树交互、保存冲突、会话、恢复、监听与系统回收站默认由应用及平台适配负责；两端验证有共同语义之后，才提取对应纯规则或窄平台能力。
 
