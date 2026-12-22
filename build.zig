@@ -3,6 +3,13 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const note = b.addModule("zig_kit_note", .{
+        .root_source_file = b.path("src/note/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const note_tests = b.addRunArtifact(b.addTest(.{ .root_module = note }));
+    b.step("test-note", "Test shared note transactions without UI").dependOn(&note_tests.step);
     const math = b.addModule("zig_kit_math", .{
         .root_source_file = b.path("src/math/root.zig"),
         .target = target,
@@ -51,6 +58,7 @@ pub fn build(b: *std.Build) void {
     }) });
     const test_step = b.step("test", "Test platform support, model presets, math and diagrams");
     test_step.dependOn(&diagram_tests.step);
+    test_step.dependOn(&note_tests.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = math })).step);
     test_step.dependOn(&b.addRunArtifact(support_tests).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presets })).step);

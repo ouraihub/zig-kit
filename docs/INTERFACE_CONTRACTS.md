@@ -15,28 +15,17 @@
 - `code_themes.resolve()` 必须为未知/跟随主题提供明确 fallback，不能返回未初始化颜色。
 - 新主题必须同时更新 ID、中文/英文名、浅深属性、语义色、代码色和测试。
 
-## 3. 笔记核心契约（规划）
+## 3. 笔记核心契约
 
-`zig_kit_note` 计划提供：
-
-```zig
-Document.init(allocator, source) !Document
-document.deinit()
-document.replace(range, text) !EditResult
-document.undo() !bool
-document.redo() !bool
-search.findAll(allocator, source, query) ![]Range
-markdown.parse(allocator, source) ![]Block
-outline.parse(allocator, source) ![]Heading
-links.scan(allocator, source) ![]WikiLink
-```
+`@import("zig_kit_note")` 提供 `Document`、`Identity`、`Target`、`Selection`、`Range`、`position`、`delta` 和行内公式编辑规则。应用分配文档 ID 和打开代次。`Document.init(allocator, identity, source)` 复制输入；调用方必须在释放 allocator 前 `deinit`。`text()` 借用到下次内容变更或销毁；`target()` 返回身份、版本和有方向的选区值。`select` 仅移动选区。`replace(target, range, text, after)` 检查捕获目标并提交，返回新选区，字节不变时返回 `null`；`undo()` 和 `redo()` 无可回放记录时返回 `null`。
 
 - 文本使用 UTF-8；位置使用字节偏移，必须落在 code-point 边界。
 - `Document` 是正文、光标、选区、历史和内容 revision 的唯一所有者。消费者通过只读查询和文档操作访问，不直接改内部字段；借用不得跨修改或销毁，异步保存使用有所有权的快照和 revision。
 - 成功的 `replace`、`undo`、`redo` 原子更新编辑状态和内容 revision；失败保持正文、光标、选区、历史和 revision 不变。仅移动光标或选择文本不算正文变更。磁盘写入及已保存标记由宿主协调。
 - composition 是临时输入状态，不进入正式 source，直到 IME commit。
-- 搜索结果、Block、Heading、WikiLink 是调用方拥有的快照，需有明确释放函数。
-- Markdown parser 不做文件 IO、不读主题状态、不绘制 UI。
+- 正文上限 16 MiB，范围不能跨半个码点或 CRLF 的中间。无效输入返回 `InvalidUtf8`、`InvalidRange` 或 `DocumentTooLarge`；过期命令返回 `StaleTarget`；分配失败返回 `OutOfMemory`。
+- `delta(old, now, selection)` 不分配，结果借用 `now`，用于把已提交的输入快照转换成一次替换。`inline_formula.plan` 返回的文本由调用方使用传入的 allocator 释放。
+- 文档操作在调用线程同步执行，不做 IO、不持有 UI、不启动后台任务；由调用方串行访问同一文档。提交前可直接丢弃未执行的意图，无取消句柄。
 
 ## 4. 文件和工作区契约（规划）
 
