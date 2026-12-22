@@ -4,15 +4,23 @@ const ui = @import("nanoui").ui;
 const math = @import("zig_kit_math");
 
 fn textStyle(style: math.Style) ui.TextStyle {
+    // Cambria Math's MATH table uses 73% and 60% of the base size for scripts.
+    const size: f32 = switch (style.level) {
+        0 => 20,
+        1 => 14.6,
+        else => 12,
+    };
+    const italic = style.font == .italic or style.font == .calligraphic;
     return .{
-        .size = 20 / @as(f32, @floatFromInt(style.level + 1)),
-        .family = switch (style.font) {
-            .mono => "Consolas, Cambria Math, Georgia",
-            .calligraphic => "Cambria Math, STIX Two Math, Georgia",
-            else => "Cambria Math, STIX Two Math, Georgia",
-        },
-        .italic = style.font == .italic or style.font == .calligraphic,
+        .size = size,
+        .family = if (style.font == .mono)
+            "Consolas, Cambria Math, Georgia"
+        else
+            "Cambria Math, STIX Two Math, Georgia",
+        .italic = italic,
         .weight = if (style.font == .bold or style.font == .blackboard) .bold else .regular,
+        // Glyphs are laid out individually; leave room for italic overhang in scripts.
+        .tracking = if (italic and style.level > 0) size * 0.12 else 0,
     };
 }
 
@@ -31,34 +39,40 @@ pub fn layout(c: *ui.Context, output: *math.Layout, source: []const u8) math.Err
     return math.layout(output, source, measure, c);
 }
 
+/// Centers the formula in the supplied bounds, shrinking only when needed.
 pub fn draw(layout_result: *const math.Layout, c: *ui.Context, color: ui.Color, width: f32, height: f32) void {
-    const surface = ui.div(c).absolute().offset(0, 0).size(width, height);
+    if (width <= 0 or height <= 0 or layout_result.count == 0) return;
+    const scale = @min(1, width / layout_result.box.width, height / layout_result.height);
+    const surface = ui.div(c).absolute().size(width, height);
     defer surface.end();
     const canvas = ui.canvas(c, .{ .width = .{ .px = width }, .height = .{ .px = height } });
-    const origin_x = @max(0, (width - layout_result.box.width) / 2);
-    const origin_y = @max(0, (height - layout_result.height) / 2);
+    const origin_x = (width - scale * layout_result.box.width) / 2;
+    const origin_y = (height - scale * layout_result.height) / 2;
     for (layout_result.operations()) |op| switch (op) {
         .glyph => |glyph| {
             var encoded: [4]u8 = undefined;
             const len = std.unicode.utf8Encode(glyph.codepoint, &encoded) catch continue;
-            const style = textStyle(glyph.style);
+            var style = textStyle(glyph.style);
+            style.size *= scale;
+            style.tracking *= scale;
             const font = c.text.font(style);
-            const shaped = c.text.layout(encoded[0..len], style);
-            const box = ui.div(c).absolute().offset(origin_x + glyph.x, origin_y + glyph.baseline - font.ascent)
-                .size(shaped.width, font.lineHeight());
+            const box = ui.div(c).absolute().offset(
+                origin_x + scale * glyph.x,
+                origin_y + scale * glyph.baseline - font.ascent - font.leading / 2,
+            );
             defer box.end();
-            const glyph_color = switch (glyph.style.color) {
+            style.color = switch (glyph.style.color) {
                 .default => color,
                 .red => ui.Color.hex(0xdc2626),
                 .blue => ui.Color.hex(0x2563eb),
                 .green => ui.Color.hex(0x16a34a),
             };
-            ui.text(c, encoded[0..len], .{ .size = style.size, .family = style.family, .italic = style.italic, .weight = style.weight, .color = glyph_color });
+            ui.text(c, encoded[0..len], style);
         },
         .stroke => |line| canvas.line(
-            .{ .x = origin_x + line.x1, .y = origin_y + line.y1 },
-            .{ .x = origin_x + line.x2, .y = origin_y + line.y2 },
-            .{ .width = line.width, .color = color },
+            .{ .x = origin_x + scale * line.x1, .y = origin_y + scale * line.y1 },
+            .{ .x = origin_x + scale * line.x2, .y = origin_y + scale * line.y2 },
+            .{ .width = scale * line.width, .color = color },
         ),
     };
 }
