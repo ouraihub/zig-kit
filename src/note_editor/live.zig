@@ -52,6 +52,7 @@ pub const Frame = struct {
     direction: enum { stay, backward, forward } = .stay,
 
     pub fn offset(f: *const Frame, s: []const u8) usize {
+        if (s.len == 0 and f.a.text().len == 0) return 0;
         return @intFromPtr(s.ptr) - @intFromPtr(f.a.text().ptr);
     }
 
@@ -78,7 +79,8 @@ pub const Frame = struct {
         const double_click = input.pressed and input.button == .left and input.click_count >= 2 and hit.hovered;
         const press = input.pressed and input.button == .left and hit.hovered;
         // Color/highlight markup stays rendered; other inline formatting keeps its normal editor behavior.
-        const active = !f.active and f.here(s) and (role == .literal or !containsColorMarkup(s)) and !st.preview_only and
+        const empty_document = s.len == 0 and f.a.text().len == 0;
+        const active = !f.active and (empty_document or f.here(s)) and (role == .literal or !containsColorMarkup(s)) and !st.preview_only and
             st.pending_preview_click == null and !double_click and !dialog_hides_block;
         const node = c.node(box.index);
         const rect = (c.rects.get(node.id) orelse ui.Rect{}).inset(node.style.padding);
@@ -133,6 +135,10 @@ pub const Frame = struct {
         const st = &f.a.live;
         const c = f.c;
         const b = &st.field;
+        if (s.len == 0 and f.a.text().len == 0 and st.caret == null) {
+            st.caret = 0;
+            st.load = true;
+        }
         const load = st.load or (!st.composing and !mem.eql(u8, b.text(), s));
         if (load) {
             b.set(s);
@@ -164,6 +170,7 @@ pub const Frame = struct {
             .weight = style.weight,
             .line_height = style.line_height,
             .placeholder = if (f.a.text().len == 0) f.a.placeholder else "",
+            .label = if (f.a.text().len == 0) "Markdown 正文" else "",
             .placeholder_color = f.p.ink_faint.mix(f.p.paper, 0.25),
             .caret_color = if (role == .literal) f.a.codeColors(f.p).fg else f.p.accent,
         });
@@ -433,6 +440,10 @@ pub const Frame = struct {
             return;
         }
         if (a.mode != .split and f.pointerMove()) return;
+        if (a.text().len == 0 and f.click == null and f.change == null and f.direction == .stay) {
+            st.caret = 0;
+            st.load = true;
+        }
         if (f.formula_clicked) {
             f.c.changed = true;
             return;

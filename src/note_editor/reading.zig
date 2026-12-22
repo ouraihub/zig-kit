@@ -290,6 +290,12 @@ pub fn draw(frame: *Frame, width: f32, table_bar: ?*TableBar) void {
     var scanner = blocks.Scanner.init(text);
     var prev: Kind = .start;
     var blank = false;
+    if (text.len == 0) {
+        const style: ui.TextStyle = .{ .size = 16, .line_height = 28, .color = frame.p.ink };
+        const box = ui.div(c).wFull();
+        defer box.end();
+        _ = frame.field(box, "", .paragraph, style);
+    }
     while (scanner.next()) |block| {
         const s = bytes(text, block.content);
         if (block.kind == .blank and !frame.here(s)) {
