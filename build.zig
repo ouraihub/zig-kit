@@ -8,6 +8,14 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
+    const diagram = b.addModule("zig_kit_diagram", .{
+        .root_source_file = b.path("src/diagram/root.zig"),
+        .target = target,
+        .optimize = optimize,
+    });
+    const diagram_tests = b.addRunArtifact(b.addTest(.{ .root_module = diagram }));
+    b.step("test-diagram", "Test passive Mermaid parsing and flowchart geometry")
+        .dependOn(&diagram_tests.step);
     const activity = b.createModule(.{
         .root_source_file = b.path("src/ai/activity.zig"),
         .target = target,
@@ -41,7 +49,8 @@ pub fn build(b: *std.Build) void {
         .optimize = optimize,
         .imports = &.{.{ .name = "zig_kit_support", .module = support }},
     }) });
-    const test_step = b.step("test", "Test shared platform support and model presets and math core");
+    const test_step = b.step("test", "Test platform support, model presets, math and diagrams");
+    test_step.dependOn(&diagram_tests.step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = math })).step);
     test_step.dependOn(&b.addRunArtifact(support_tests).step);
     test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = presets })).step);

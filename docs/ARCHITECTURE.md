@@ -15,6 +15,7 @@
 ```text
 zig-kit/src/design/       Yoru、语义角色、代码主题、NanoUI 设计原语
 zig-kit/src/note/         共享笔记核心（按计划从 zig-ink 提取）
+zig-kit/src/diagram/      被动 Mermaid 流程图解析与正交流程布局
 zig-kit/src/ai/            Provider、模型、请求、响应、传输
 zig-kit/src/ai_ui/         可复用 AI 控件和面板
 zig-kit/src/support/       SQLite、诊断、密钥、锁等受限基础服务
@@ -27,12 +28,15 @@ zig-kit/src/platform/      操作系统实现；仅通过窄接口暴露
 |---|---|---|
 | `design` | NanoUI 类型、locale、值类型 | 应用状态、文件 IO、应用仓库 |
 | `note`（规划） | std、文本与领域值类型 | 应用、文件 IO、design、NanoUI、AI 与传输 |
+| `diagram` | std | 应用、UI、字体测量、绘制、文件 IO、网络 |
 | `ai` | std、传输接口、support | NanoUI、产品页面、应用路由 |
 | `ai_ui` | design、ai、NanoUI | 应用 store、应用导航 |
 | `support` | std、已批准第三方库 | 产品策略、UI |
 | `platform` | OS API、平台契约 | Core 领域状态、产品页面 |
 
 `root.zig` 或 build module 是公共出口；应用不得依赖 zig-kit 的内部实现路径。
+
+`zig_kit_diagram` 通过 `src/diagram/root.zig` 导出 `mermaid` 和 `layout`。宿主提取 Markdown 围栏正文、测量文字、绘制和处理原文回退；模块仅解析文本并计算几何，不创建界面或执行图中内容。见[流程图契约](INTERFACE_CONTRACTS.md#10-被动-mermaid-流程图)。
 
 ## 3. 组合根
 

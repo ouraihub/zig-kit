@@ -79,3 +79,19 @@ NanoUI 版本升级必须同时检查 zig-kit、zig-ink、zig-desk 的 build.zig
 当前记录字段：`utc`、`level`、`event`、`trace_id`、`span_id`、`parent_span_id`、`status`、`code`、`http_status`、`elapsed_ms`。`utc` 是墙钟毫秒，`elapsed_ms` 是单调耗时；同一 `Operation` 的开始和终态共用关联 ID，`parent_span_id` 当前为 `null`。`Level` 为 `.debug`、`.info`、`.warn`、`.err`，对外 `.err` 编码为 `error`；默认 `.info`。不得把当前字段描述为完整的分层或跨进程追踪，不为缺失的上下文伪造关联。
 
 扩展跨层诊断前，定义 ID、字段类型及容量、父子关联、唯一终态、owner、线程、关闭与丢弃策略；验收须读取真实输出核对并发不串线、失败/取消/超时不互相冒充、日志故障不递归以及合成秘密不落盘。运行时级别调整若引入，只影响未来记录；需注明有效值、来源与持久化结果，被过滤或已轮转的历史不得伪造补回。这些是变更要求，不是当前 API 承诺。
+
+## 10. 被动 Mermaid 流程图
+
+`@import("zig_kit_diagram")` 公开 `mermaid`（图模型与解析）及 `layout`（纯几何）。来源为 zigui 的 `app/autocode/shell/editor/markdown_mermaid.zig`、`markdown_mermaid_parse_text.zig` 和 `markdown_flow_layout.zig`。无需 zigui、NanoUI 或传输模块。独立验证：`zig build -Ddesign=false test-diagram`。
+
+```zig
+mermaid.parse(arena: std.mem.Allocator, bytes: []const u8) ?mermaid.Graph
+layout.arrange(arena: std.mem.Allocator, graph: mermaid.Graph,
+    nodes: []layout.Node, routes: []layout.Route) layout.Error!layout.Size
+```
+
+- `bytes` 是不含围栏的完整 UTF-8 正文，最多 32 KiB。支持 `graph` / `flowchart`、`TB`（含 `TD`）、`BT`、`LR`、`RL`、单层分组、分支、回边和自环。上限为 64 个节点、64 个分组、展开后 128 条边；标识符最多 256 字节，原始标签最多 2048 字节。非法输入、超限、不支持的语法（如指令、点击动作、样式）或分配失败均返回 `null`，宿主保留原文，不接收部分图。标签只作纯文本，不解释为 HTML。
+- `Graph` 的 `nodes`、`edges`、`groups` 只读，边端点和节点的可选分组按下标引用；前向引用与重复声明保持节点下标。返回值同时借用原文和调用方的 arena，两者在使用期间须保持有效且不变。解析分配统一由调用方在使用结束或失败后重置或释放 arena，无逐项释放接口。
+- 宿主按图中顺序提供等长的节点和边缓冲区。输入只读 `Node.box`、`Route.label` 的 `w/h`（单位为点，均在 `(0, 65536]`，无标签用 `.{}`）。成功原地重建节点框、层号、标签框及正交折线，返回画布 `Size`。仅使用 `route.points[0..route.len]`，可复用缓冲区；布局不持有输入，返回前释放临时分配。缓冲区始终归调用方。
+- 空图、图规模越界或无效下标返回 `InvalidGraph`，缓冲区长度不符或尺寸非法返回 `InvalidMeasurements`，分配失败返回 `OutOfMemory`。失败不改写两个缓冲区。迁移时用模块的 `Point`、`Rect`（含 `center()`）、`Size` 替代 UI 类型，在宿主转换坐标并显式处理布局错误，不能将失败当作空画布。
+- 两个入口均同步、无 IO、无全局状态、无取消或关闭操作。可在任意线程调用；并发使用时由宿主管理 allocator 和可写缓冲区的独占访问。

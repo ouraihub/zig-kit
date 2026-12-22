@@ -1,5 +1,9 @@
 # Zig Kit
 
+## Mermaid 流程图
+
+`zig_kit_diagram` 提供被动流程图解析和几何布局，不依赖 UI。宿主负责测量和绘制，详见[接口契约](docs/INTERFACE_CONTRACTS.md#10-被动-mermaid-流程图)。使用 Zig 0.17.1 运行 `zig build -Ddesign=false test-diagram`。
+
 ## Windows 桌面示例打包
 
 安装 Zig 0.17.1 后运行 `scripts\build-app.bat [none|light|full]`。脚本运行库测试、离屏聊天 UI 测试和桌面示例冒烟，发布 `dist\zig-kit-desktop-example.exe` 与 NanoUI 许可证。
