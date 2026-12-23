@@ -440,10 +440,6 @@ pub const Frame = struct {
             return;
         }
         if (a.mode != .split and f.pointerMove()) return;
-        if (a.text().len == 0 and f.click == null and f.change == null and f.direction == .stay) {
-            st.caret = 0;
-            st.load = true;
-        }
         if (f.formula_clicked) {
             f.c.changed = true;
             return;
